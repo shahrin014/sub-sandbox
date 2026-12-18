@@ -1,0 +1,314 @@
+# sub-sandbox
+
+An OpenCode plugin that works as a guard/sandbox for agent shell commands,
+for situations where you cannot control the environment your agent runs in
+but you can install a plugin.
+
+OpenCode permission globs are weak guards: an allow rule like
+`"mycommand * --parameter=value1"` only checks that the command string
+*contains* `--parameter=value1`. It does not stop
+`mycommand --parameter=value1 --parameter=evil`, path variants
+(`/usr/bin/mycommand`), wrappers (`sudo`/`env`/`timeout`), or smuggling
+(`sh -c 'mycommand --parameter=evil'`, `$(mycommand --parameter=evil)`).
+
+sub-sandbox compiles those globs into strict CLI guards, enforces them inside
+OpenCode (a guard denial cannot be approved past), explains every decision
+with a `nono why`-style check, and exports the guards as a
+[nono](https://nono.sh) profile so the same policy can be enforced by the
+kernel sandbox when the agent is launched with `nono run`.
+
+The first specification covers **guarding CLI commands**. Filesystem and
+network policy stay where they belong: in the nono profile, which
+sub-sandbox passes through and exports alongside the command guards.
+
+## Features
+
+1. **Glob → strict CLI guard.** `"mycommand * --parameter=value1"` becomes a
+   guard that requires `--parameter=value1`: present, exactly that value, in
+   exactly that form. Conflicting values, duplicates, split-vs-`=`
+   form confusion, and abbreviated long flags (`--para=...`) are denied.
+   Exported to nono as a `command_policies` invocation policy with
+   `default: "deny"` and a `contains: ["--parameter=value1"]` allow rule
+   (plus a deny rule for the split form).
+
+2. **No bypassing a guarded command.** Every subcommand of a compound shell
+   invocation is checked, including ones hidden in:
+
+   - path variants (`/usr/bin/mycommand`, `./mycommand`, `~/bin/mycommand`, quoted names)
+   - wrappers (`env`, `sudo`, `command`, `exec` incl. `exec -a` spoofing, `nice`, `nohup`, `timeout`, `stdbuf`, `ionice`, `setsid`, `xargs`, `busybox`)
+   - shells and interpreters (`sh -c`, `bash -lc`, `eval`, `env -S`, `ssh host ...`, `docker/podman exec`, `kubectl exec`; `python -c`/`node -e`/… payloads that mention a guarded command)
+   - substitutions and nested shells (`$(...)`, backticks, `(...)`, `<(...)`, function bodies, `if`/`while` bodies)
+   - dangerous environment prefixes (`LD_PRELOAD=...`, `PATH=...`, `PYTHONPATH=...`, `NODE_OPTIONS=...`, …)
+   - dynamic arguments (`mycommand $FILE --parameter=value1`, `--parameter=*`) whose real value cannot be verified statically
+   - the `--` terminator used to hide a required flag in positional position
+
+   Unparseable shell that mentions a guarded command fails closed.
+   Optional executable pinning (`executable` path and `sha256`) defeats
+   PATH or symlink substitution of the guarded binary itself.
+
+3. **`why` check.** `sub_sandbox_why` tool inside OpenCode, or the CLI:
+
+   ```console
+   $ sub-sandbox why --guard="mycommand * --parameter=value1" --command="mycommand --parameter=evil"
+   DENIED  mycommand --parameter=evil
+     [pattern_mismatch] arguments do not match guard pattern "mycommand * --parameter=value1" (got: mycommand --parameter=evil)
+     [conflicting_flag_value] --parameter must equal "value1", found "evil"
+     guard: mycommand * --parameter=value1  (plugin options)
+   $ echo $?
+   1
+   ```
+
+   `--json` gives machine-readable output (status, reasons, subcommands),
+   like `nono why --json`.
+
+4. **Profiles follow the nono profile definition.** A profile file is a
+   nono profile: `extends`, `meta`, `filesystem`, `network`,
+   `command_policies`, … all pass through to the exported profile
+   unchanged. Guards can be authored in the profile itself
+   (`command_policies.commands.<name>.from.session.invocation_policy`
+   allow/deny rules — the plugin enforces them too), as OpenCode
+   permission globs, as plugin-option patterns, or in an
+   `x-sub-sandbox` extension block (stripped again on export, so the
+   exported file stays valid for `nono profile validate`). See
+   [examples/profile.json](examples/profile.json).
+
+## Install
+
+Local plugin (from a checkout of this repo), OpenCode 2.x:
+
+```jsonc
+// opencode.jsonc
+{
+  "plugins": ["./path/to/sub-sandbox"]
+}
+```
+
+OpenCode 1.x (same entrypoint; the plugin supports both plugin APIs):
+
+```jsonc
+// opencode.json
+{
+  "plugin": [
+    ["./path/to/sub-sandbox", { "guards": ["mycommand * --parameter=value1"] }]
+  ]
+}
+```
+
+Or drop it under `.opencode/plugins/sub-sandbox/` (2.x) or
+`.opencode/plugin/` (1.x) in a project. No runtime dependencies; Node ≥ 18
+for the CLI and tests (OpenCode loads the plugin with Bun). On 1.x the
+guard hook is enforced via `tool.execute.before`; the `sub_sandbox_*` tools
+are registered when the V1 tool helper resolves, and the CLI below covers
+`why`/`export` regardless.
+
+## Configure
+
+Guards come from three additive sources:
+
+```jsonc
+{
+  "permissions": [
+    // (a) OpenCode allow rules are tightened into guards automatically
+    { "action": "shell", "resource": "mycommand * --parameter=value1", "effect": "allow" },
+    { "action": "shell", "resource": "gh issue list *", "effect": "allow" }
+  ],
+  "plugins": [
+    {
+      "package": "./path/to/sub-sandbox",
+      "options": {
+        // (b) a nono-shaped profile file
+        "profile": "./sub-sandbox.profile.json",
+        // (c) explicit guard patterns / objects
+        "guards": [
+          "mycommand * --parameter=value1",
+          {
+            "pattern": "deploy * --env=staging *",
+            "executable": "/usr/local/bin/deploy",
+            "denyTokens": ["--force"],
+            "denyFlags": ["output"],
+            "repeatableFlags": ["tag"]
+          }
+        ],
+        // commands not covered by any guard:
+        //   "allow" = pass through to OpenCode permissions (default)
+        //   "deny"  = full allowlist; unmatched shell commands are denied
+        "unmatched": "allow",
+        // set false to stop compiling guards from opencode permissions
+        "fromPermissions": true
+      }
+    }
+  ]
+}
+```
+
+With `unmatched: "allow"` (the default) the plugin polices only the commands
+it guards — everything else is still governed by OpenCode's own permissions.
+With `"deny"` it becomes a full allowlist sandbox: you must guard every
+routine command (`git status *`, `ls *`, …) or the agent cannot run it.
+
+Misconfiguration (bad guard, missing profile) fails **closed**: shell
+commands are denied with a `[sub-sandbox] misconfigured` message instead of
+silently running unguarded.
+
+### Pattern semantics
+
+A pattern is tokenized like a shell command line. The first token is the
+command (a literal name or path; wildcards there are rejected). The rest are
+ordered segments:
+
+| Pattern token            | Meaning                                                                 |
+|--------------------------|-------------------------------------------------------------------------|
+| `*`                      | zero or more arguments (position matters: trailing literal = last arg)  |
+| `--parameter=value1`     | mandatory flag with mandatory value, `=` form only                      |
+| `--parameter value1`     | mandatory flag, split form only                                         |
+| `--flag`                 | mandatory boolean flag (a `--flag=value` occurrence conflicts)          |
+| `--output=*`, `foo?bar`  | within-token glob, matched against a single argument                    |
+| `'--flag=*'` (quoted)    | literal token, no glob meaning                                          |
+
+Beyond segment matching, the guard enforces parameter discipline that a
+glob cannot express: a required flag must occur **exactly once** (unless
+listed in `repeatableFlags`) with exactly the required value; a second
+occurrence in any form — `--parameter=evil`, `--parameter evil`,
+`--para=evil` — is a conflict and denies the invocation.
+
+Note the positional strictness: `"mycommand * --parameter=value1"` requires
+the flag to be the **last** argument, exactly as the glob does. Write
+`"mycommand * --parameter=value1 *"` if trailing arguments are allowed.
+
+## Export to nono
+
+```console
+$ sub-sandbox export --profile=./sub-sandbox.profile.json --out=~/.config/nono/profiles/ci-agent.json
+$ nono profile validate ~/.config/nono/profiles/ci-agent.json
+$ nono run --profile ci-agent -- my-agent
+```
+
+For the canonical example the exported invocation policy is:
+
+```json
+{
+  "command_policies": {
+    "commands": {
+      "mycommand": {
+        "from": {
+          "session": {
+            "sandbox": {},
+            "invocation_policy": {
+              "default": "deny",
+              "allow": [
+                { "argv": { "contains": ["--parameter=value1"] },
+                  "reason": "sub-sandbox guard: mycommand * --parameter=value1 (approximated ...)" }
+              ],
+              "deny": [
+                { "argv": { "contains": ["--parameter"] },
+                  "reason": "sub-sandbox: --parameter must use --parameter=value1 form" }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+### Export fidelity (honest limits)
+
+nono argv matchers are single literal sequences (`exact` / `prefix` /
+`contains`); they cannot express "segment A *and later* segment B", globs
+inside a token, duplicate/abbreviation checks, or end-position. The
+exporter therefore picks a sound approximation per guard — preferring the
+literal run that carries a mandatory `--flag=value` — and records every
+dropped constraint in the rule `reason` and in export notes (stderr / the
+`withNotes` tool option). The plugin-side guard always enforces the full
+pattern; under `nono run` the exported profile is defense in depth, and
+the command sandbox (`sandbox`, `can_use`) still governs what the command
+itself may do.
+
+## Tools inside OpenCode
+
+| Tool                         | What it does                                                                 |
+|------------------------------|------------------------------------------------------------------------------|
+| `sub_sandbox_why`            | Check a command line against the guards (allowed/denied + reasons, optional JSON). Never executes anything. |
+| `sub_sandbox_export_nono`    | Return the compiled guards as nono profile JSON. Read-only.                  |
+| `sub_sandbox_guards`         | List compiled guards, sources, warnings, and configuration errors.           |
+
+## CLI
+
+```console
+sub-sandbox why --profile=<path> [--guard=<pattern>]... [--unmatched=allow|deny] [--json] (--command=<cmdline> | -- <argv...>)
+sub-sandbox export [--profile=<path>] [--guard=<pattern>]... [--name=<profile-name>] [--out=<path>]
+sub-sandbox guards [--profile=<path>] [--guard=<pattern>]...
+```
+
+Exit codes mirror `nono why`: `0` allowed, `1` denied, `2` usage/config
+error. The CLI loads only `--profile`/`--guard` sources by default; add
+`--from-permissions=true` to also tighten the `opencode.json(c)` in the
+current directory.
+
+## Security model and limitations
+
+- The plugin enforces at OpenCode's permission layer (`permission.evaluate`,
+  which can turn allow/ask into deny — guard denials cannot be clicked
+  through) plus the shell tool's `execute.before` hook as a second layer.
+  It is a guard, not a kernel sandbox: an agent that escapes OpenCode's
+  tools entirely (another channel, a rogue MCP server with host exec) is
+  not governed by it. Run the agent under `nono run` with the exported
+  profile for kernel-level enforcement.
+- Removing or disabling the plugin removes the guard. Treat plugin/config
+  changes like policy changes.
+- Commands the plugin does not guard are out of scope under the default
+  `unmatched: "allow"` mode. Interpreter script *files* (`python3 s.py`)
+  are not inspected; inline code payloads (`-c`/`-e`) that mention a
+  guarded command are denied as unverifiable.
+- The shell parser covers POSIX-style `sh`/`bash`/`zsh` command lines
+  (quotes, substitutions, heredocs, wrappers, control-flow keywords). It is
+  conservative — unreachable branches are checked too — but exotic syntax
+  it cannot parse fails closed only when a guarded command is mentioned.
+  PowerShell gets best-effort treatment for simple forms.
+- A guarded command's *own* subprocesses (a pager, an editor flag that
+  shells out) are governed by the nono command sandbox's `can_use` and
+  filesystem policy when running under nono, not by the CLI guard. Use
+  `denyTokens`/`denyFlags` for flags that hand off to other programs.
+- Command matching is case-sensitive (POSIX). Paths are normalized
+  (`./x`, `~/x`, `$HOME/x`, backslashes) before comparison.
+
+## Development
+
+```console
+npm test               # unit + integration (no dependencies, no network)
+npm run test:unit
+npm run test:integration
+```
+
+Tests are split by level:
+
+- `test/unit/` — core features in isolation: shell parsing, guard
+  compilation/evaluation (Features 1–2), nono export/import translation
+  (Features 1 and 4), guard-config loading (options, profiles, OpenCode
+  permissions), JSONC parsing.
+- `test/integration/` — the plugin as OpenCode sees it: host-simulated
+  V1/V2 hook and tool flows (including guard denials at the `ask` layer
+  and export→re-import round trips), the CLI as a subprocess, plus two
+  gated real-binary suites that skip unless their binary is pointed to:
+  `NONO_BIN=/path/to/nono` (exported profile validated by real nono,
+  `nono why` verdicts compared) and `OPENCODE_BIN=/path/to/opencode`
+  (boots `opencode serve` in a temp project, drives the shell endpoint,
+  and proves a violating command never reaches the stub binary).
+
+Layout:
+
+- `src/shell.js` — shell scanner, wrapper unwrapping, exec-form classification
+- `src/guard.js` — pattern compilation, guard evaluation, `why` rendering
+- `src/nono.js` — guard ↔ nono profile translation both ways
+- `src/config.js` — loading guards from options, profiles, and OpenCode permissions
+- `src/jsonc.js` — JSONC parser for `opencode.json(c)` / profiles
+- `src/index.js` — the OpenCode plugin (V2 `setup` + V1 `server` hooks/tools)
+- `bin/sub-sandbox.js` — the `why`/`export`/`guards` CLI
+- `test/unit/` — core guard/shell/nono/config tests
+- `test/integration/` — plugin-host, CLI, and gated real-binary tests
+- `examples/profile.json` — example nono-shaped profile with guards
+
+Status: v0.1.0 — CLI-command guards only, per the first specification.
+Filesystem/network guard authoring remains nono's job; sub-sandbox profiles
+pass those sections through to the exported profile untouched.

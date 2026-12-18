@@ -1,0 +1,55 @@
+{
+  "extends": "default",
+  "meta": {
+    "name": "ci-agent",
+    "version": "0.1.0",
+    "description": "Example sub-sandbox profile: strict CLI guards for mycommand and gh"
+  },
+  "workdir": {
+    "access": "readwrite"
+  },
+  "command_policies": {
+    "commands": {
+      "gh": {
+        "from": {
+          "session": {
+            "sandbox": {
+              "fs_read": ["."],
+              "network": {
+                "allow_domain": ["api.github.com"]
+              }
+            },
+            "invocation_policy": {
+              "default": "deny",
+              "deny": [
+                {
+                  "argv": { "prefix": ["issue", "comment"] },
+                  "reason": "agents may read issues but not comment on them"
+                }
+              ],
+              "allow": [
+                {
+                  "argv": { "prefix": ["issue", "list"] },
+                  "reason": "agents may list GitHub issues"
+                },
+                {
+                  "argv": { "prefix": ["issue", "view"] }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-sub-sandbox": {
+    "unmatched": "allow",
+    "guards": [
+      "mycommand * --parameter=value1",
+      {
+        "pattern": "gh issue * --state=open *",
+        "executable": "/usr/bin/gh"
+      }
+    ]
+  }
+}

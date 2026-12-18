@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+// sub-sandbox CLI: `why` (guard check, nono-why style) and `export`
+// (guards -> nono profile JSON). Exit codes: 0 allowed, 1 denied, 2 usage/config.
+
+import { writeFileSync } from "node:fs";
+import { loadGuardConfig } from "../src/config.js";
+import { evaluateCommandString, formatWhy, describeGuard } from "../src/guard.js";
+import { exportNonoProfile } from "../src/nono.js";
+
+function usage() {
+  return `usage:
+  sub-sandbox why [--profile=<path>] [--guard=<pattern>]... [--unmatched=allow|deny] [--json] (--command=<cmdline> | -- <argv...>)
+  sub-sandbox export [--profile=<path>] [--guard=<pattern>]... [--name=<profile-name>] [--out=<path>]
+  sub-sandbox guards [--profile=<path>] [--guard=<pattern>]...`;
+}
+
+function parseArgs(argv) {
+  const out = { positional: [], flags: {} };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--") { out.positional.push(...argv.slice(i + 1)); break; }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      if (eq !== -1) out.flags[a.slice(2, eq)] = a.slice(eq + 1);
+      else if (i + 1 < argv.length && !argv[i + 1].startsWith("--") && argv[i + 1] !== "--") out.flags[a.slice(2)] = argv[++i];
+      else out.flags[a.slice(2)] = true;
+    } else out.positional.push(a);
+  }
+  return out;
+}
+
+async function main() {
+  const [cmd, ...rest] = process.argv.slice(2);
+  if (!cmd || cmd === "--help" || cmd === "-h") {
+    console.log(usage());
+    return cmd ? 0 : 2;
+  }
+  const { positional, flags } = parseArgs(rest);
+  // parseArgs overwrites repeated --guard; re-scan for repeats.
+  const guardFlags = [];
+  for (const a of rest) {
+    if (a.startsWith("--guard=")) guardFlags.push(a.slice("--guard=".length));
+  }
+  const options = {};
+  if (flags.profile) options.profile = flags.profile;
+  if (guardFlags.length) options.guards = guardFlags;
+  if (flags.unmatched) options.unmatched = flags.unmatched;
+  options.fromPermissions = flags["from-permissions"] === "true" ? true : false;
+
+  const loaded = loadGuardConfig({ options, cwd: process.cwd() });
+  if (loaded.errors.length) {
+    for (const e of loaded.errors) console.error(`sub-sandbox: ${e}`);
+    return 2;
+  }
+  for (const w of loaded.warnings) console.error(`sub-sandbox: warning: ${w}`);
+
+  if (cmd === "why") {
+    let commandLine;
+    if (typeof flags.command === "string") commandLine = flags.command;
+    else if (positional.length) commandLine = positional.join(" ");
+    else { console.error(usage()); return 2; }
+    const verdict = evaluateCommandString(commandLine, loaded.guards, { unmatched: loaded.unmatched, cwd: process.cwd() });
+    console.log(formatWhy(commandLine, verdict, { json: flags.json === true }));
+    return verdict.status === "denied" ? 1 : 0;
+  }
+  if (cmd === "export") {
+    const { profile, notes } = exportNonoProfile({
+      guards: loaded.guards,
+      baseProfile: loaded.profiles[0] ?? null,
+      profileName: typeof flags.name === "string" ? flags.name : null,
+    });
+    for (const n of notes) console.error(`sub-sandbox: export note: ${n}`);
+    const text = JSON.stringify(profile, null, 2) + "\n";
+    if (typeof flags.out === "string" && flags.out) writeFileSync(flags.out, text);
+    else process.stdout.write(text);
+    return 0;
+  }
+  if (cmd === "guards") {
+    console.log(JSON.stringify({
+      unmatched: loaded.unmatched,
+      sources: loaded.sources,
+      warnings: loaded.warnings,
+      guards: loaded.guards.map((g) => describeGuard(g)),
+    }, null, 2));
+    return 0;
+  }
+  console.error(`sub-sandbox: unknown subcommand "${cmd}"\n${usage()}`);
+  return 2;
+}
+
+process.exitCode = await main();
