@@ -33,13 +33,15 @@ jobs:
 
       - name: Install OpenCode images for integration tests
         run: |
-          mkdir -p "$RUNNER_TEMP/opencode-images" "$RUNNER_TEMP/opencode-node"
+          mkdir -p "$RUNNER_TEMP/opencode-images" "$RUNNER_TEMP/opencode-node" "$RUNNER_TEMP/opencode-config"
+          printf 'node_modules\npackage.json\npackage-lock.json\nbun.lock\n.gitignore\n' > "$RUNNER_TEMP/opencode-config/.gitignore"
           node_version=v22.24.0
           curl -fsSL "https://nodejs.org/dist/$node_version/node-$node_version-linux-x64-musl.tar.xz" \
             | tar -xJ --strip-components=2 -C "$RUNNER_TEMP/opencode-node" "node-$node_version-linux-x64-musl/bin/node"
           chmod +x "$RUNNER_TEMP/opencode-node/node"
           workspace="$GITHUB_WORKSPACE"
           node_bin="$RUNNER_TEMP/opencode-node/node"
+          opencode_config="$RUNNER_TEMP/opencode-config"
           make_opencode_wrapper() {
             tag="$1"
             out="$RUNNER_TEMP/opencode-images/opencode-$tag"
@@ -57,6 +59,7 @@ jobs:
             -v /tmp:/tmp \\
             -v "$workspace:$workspace" \\
             -v "$node_bin:/usr/local/bin/node:ro" \\
+            -v "$opencode_config:/opt/opencode-config:ro" \\
             -w "\$workdir" \\
             -e HOME -e XDG_DATA_HOME -e XDG_CONFIG_HOME -e OPENCODE_CONFIG_DIR \\
             -e OPENCODE_DISABLE_MODELS_FETCH -e OPENCODE_MODELS_PATH -e OPENCODE_DISABLE_AUTOUPDATE \\
@@ -75,6 +78,7 @@ jobs:
           echo "OPENCODE_BIN=$RUNNER_TEMP/opencode-images/opencode-1.19.6" >> "$GITHUB_ENV"
           echo "OPENCODE_V2_BIN=$RUNNER_TEMP/opencode-images/opencode-2.6.5" >> "$GITHUB_ENV"
           echo "OPENCODE_VERSION=1.19.6" >> "$GITHUB_ENV"
+          echo "OPENCODE_IMAGE_CONFIG_DIR=/opt/opencode-config" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/opencode-images/opencode-1.19.6" --version
           "$RUNNER_TEMP/opencode-images/opencode-2.6.5" --version
 

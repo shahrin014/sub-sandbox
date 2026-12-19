@@ -112,7 +112,7 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
     HOME: home,
     XDG_DATA_HOME: join(home, "data"),
     XDG_CONFIG_HOME: join(home, ".config"),
-    OPENCODE_CONFIG_DIR: join(home, ".config", "opencode"),
+    OPENCODE_CONFIG_DIR: process.env.OPENCODE_IMAGE_CONFIG_DIR || join(home, ".config", "opencode"),
     OPENCODE_DISABLE_MODELS_FETCH: "1",
     OPENCODE_MODELS_PATH: modelsPath,
     OPENCODE_DISABLE_AUTOUPDATE: "1",
