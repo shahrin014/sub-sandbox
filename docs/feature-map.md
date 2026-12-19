@@ -96,6 +96,7 @@ flowchart TB
 | Script run by either host path | Script file is not read. Alias checks final argv at call time through `evaluateArgv()` and shared `evaluateGuardTokens()`. | Denied command returns exit code 126 before the real binary runs. | Bypassed by an absolute path, a `PATH` override, or direct `execve` without PATH lookup. |
 | Guarded command called directly with a path such as `/usr/bin/mycommand` | `evaluateCommandString()` on the command line | Not applicable | Blocks only when the full command line is visible to a hook or parser layer. |
 | `sub-sandbox why` or `sub_sandbox_why` | `evaluateCommandString()` | Not executed | Read-only decision check. Exit code 0 means allowed, 1 means denied, 2 means usage or config error. |
+| Any shell path without a nono profile | Plugin hooks and PATH alias | Checked by PATH alias wrapper and `bin/shim.js` | CLI guards only. Filesystem and network access follows OpenCode and host policy. |
 | `nono run --profile` | nono command policy plus kernel sandbox | Controlled by nono command policy | Exported guards are an approximation recorded in rule reasons and export notes. The plugin enforces the full guard if loaded. |
 | Host exec outside OpenCode | None | None | Outside plugin coverage. Use nono for kernel-level boundaries. |
 

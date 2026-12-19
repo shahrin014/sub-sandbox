@@ -17,9 +17,12 @@ with a `nono why`-style check, and exports the guards as a
 [nono](https://nono.sh) profile so the same policy can be enforced by the
 kernel sandbox when the agent is launched with `nono run`.
 
-The first specification covers **guarding CLI commands**. Filesystem and
-network policy stay where they belong: in the nono profile, which
-sub-sandbox passes through and exports alongside the command guards.
+sub-sandbox covers **guarding CLI commands**. You do not need a nono profile
+to use it. OpenCode shell permissions and plugin option guards compile into
+CLI guards on their own. Filesystem and network policy is outside
+sub-sandbox: it follows OpenCode and host policy until you supply a nono
+profile, which sub-sandbox passes through and exports alongside the command
+guards for `nono run`.
 
 For a walkthrough of the enforcement layers and call paths, see [docs/design.md](docs/design.md). For a feature to code and test index, see [docs/feature-map.md](docs/feature-map.md).
 
@@ -158,6 +161,11 @@ Guards come from three additive sources:
   ]
 }
 ```
+
+`profile` is optional. Standard OpenCode shell permissions and
+`options.guards` work without a nono profile. Filesystem and network access
+follows OpenCode and host policy unless you supply a nono profile and run
+under nono.
 
 With `unmatched: "allow"` (the default) the plugin polices only the commands
 it guards — everything else is still governed by OpenCode's own permissions.
@@ -358,6 +366,7 @@ Layout:
   gated real-binary tests
 - `examples/profile.json` — example nono-shaped profile with guards
 
-Status: CLI-command guards only. Filesystem/network guard authoring remains
-nono's job; sub-sandbox profiles pass those sections through to the exported
+Status: CLI-command guards only. Filesystem and network policy is outside
+sub-sandbox. When a nono profile is supplied, sub-sandbox passes its
+filesystem, network, and command sandbox sections through to the exported
 profile untouched.

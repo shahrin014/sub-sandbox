@@ -4,7 +4,7 @@ sub-sandbox turns OpenCode shell permission globs into strict CLI guards. It enf
 
 ## Scope and terms
 
-sub-sandbox guards CLI commands only. Filesystem and network policy stay in the nono profile and pass through export unchanged.
+sub-sandbox guards CLI commands only. It works from OpenCode shell permissions and plugin option guards without a nono profile. Filesystem and network limits are outside sub-sandbox: they follow OpenCode and host policy when no nono profile is configured. When you supply a nono profile, its filesystem, network, workdir, and command sandbox sections pass through export unchanged for nono to enforce under `nono run`.
 
 A guard is a compiled allow or deny rule for one command. A guard declares ordered argument segments, required flags, denied tokens, denied flags, and optional executable pinning. A guarded command is any command with at least one compiled guard. The unmatched mode decides what happens to commands with no guard. The default is `allow`, which leaves unguarded commands to OpenCode permissions. `deny` turns the guard set into a full allowlist.
 
