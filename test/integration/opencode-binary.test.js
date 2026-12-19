@@ -72,9 +72,11 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
   const home = join(root, "home");
   const stubBin = join(root, "bin");
   const marker = join(project, "called.marker");
+  const modelsPath = join(project, "models.json");
   mkdirSync(project, { recursive: true });
   mkdirSync(home, { recursive: true });
   mkdirSync(stubBin, { recursive: true });
+  writeFileSync(modelsPath, "{}");
 
   // Stub guarded binary: proves whether execution actually happened.
   const stub = join(stubBin, "mycommand");
@@ -112,17 +114,24 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
     XDG_CONFIG_HOME: join(home, ".config"),
     OPENCODE_CONFIG_DIR: join(home, ".config", "opencode"),
     OPENCODE_DISABLE_MODELS_FETCH: "1",
+    OPENCODE_MODELS_PATH: modelsPath,
+    OPENCODE_DISABLE_AUTOUPDATE: "1",
     SUB_SANDBOX_DEBUG: "1",
     ...(isV2 ? { OPENCODE_PASSWORD: PASSWORD, OPENCODE_SERVER_PASSWORD: PASSWORD } : {}),
     PATH: `${stubBin}:${process.env.PATH ?? ""}`,
   };
   rmSync("/tmp/sub-sandbox-debug.log", { force: true });
-  const child = spawn(OPENCODE_BIN, ["serve", "--port", String(port), "--hostname", "127.0.0.1"], {
+  const spawnAt = Date.now();
+  const serverArgs = isV2
+    ? ["serve", "--port", String(port), "--hostname", "127.0.0.1"]
+    : ["--print-logs", "--log-level", "DEBUG", "serve", "--port", String(port), "--hostname", "127.0.0.1"];
+  const child = spawn(OPENCODE_BIN, serverArgs, {
     cwd: project, env, stdio: ["ignore", "pipe", "pipe"],
   });
   let serverLog = "";
-  child.stdout.on("data", (d) => { serverLog += d; });
-  child.stderr.on("data", (d) => { serverLog += d; });
+  const appendLog = (d) => { serverLog += `[${Date.now() - spawnAt}ms] ${d}`; };
+  child.stdout.on("data", appendLog);
+  child.stderr.on("data", appendLog);
 
   const auth = isV2
     ? { Authorization: `Basic ${Buffer.from(`opencode:${PASSWORD}`).toString("base64")}` }
