@@ -142,7 +142,7 @@ flowchart TB
 | Integration | `test/integration/plugin.test.js` | V1 and V2 host hooks, permission hardening, `!`-equivalent shell creation path, script non-inspection, tools, round trip, session report recording and finalization. |
 | Integration | `test/integration/shims.test.js` | Real script processes hitting alias wrappers for allow and deny guards, alias report events, stdin/stdout/stderr passthrough, redirection, pipelines, exit status, and expected bypasses for absolute paths and `PATH` overrides. |
 | Integration | `test/integration/cli.test.js` | CLI subcommands, repeated `--guard` flags, report queries, and exit codes. |
-| Integration, gated | `test/integration/opencode-binary.test.js` | Real OpenCode 1.x server blocks a violating shell endpoint call before the stub binary runs. |
+| Integration, gated | `test/integration/opencode-binary.test.js` | Real OpenCode 1.x (`/session/:id/shell`) and 2.x (`/api/session`, `/api/shell`) servers block a violating shell request before the stub binary runs. |
 | Integration, gated | `test/integration/nono-binary.test.js` | Real nono validates exported profiles and returns expected `why` verdicts. |
 
-The gated suites run when `OPENCODE_BIN` and `NONO_BIN` are set. The CI check workflow installs pinned nono and OpenCode 1.x binaries, exports both variables, and runs the full unit, coverage, and integration suites without skipping those tests.
+The gated suites run when `OPENCODE_BIN` and `NONO_BIN` are set. The CI check workflow installs pinned nono and OpenCode 1.x/2.x container images, exports the binary variables, and runs the full unit, coverage, and integration suites without skipping those tests.

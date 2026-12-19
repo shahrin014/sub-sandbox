@@ -376,7 +376,7 @@ npm run coverage       # unit tests with a text summary and browsable HTML repor
 npm run build:pages    # assemble docs + coverage report into _site/ (after coverage)
 ```
 
-`npm run coverage` runs the unit and integration suites under c8, writes an annotated HTML report to `coverage/index.html` along with a terminal summary, and enforces 90% statement, line, and function coverage across `src/` and `bin/`. Gated real-binary suites skip locally when their binaries are not configured; CI installs pinned nono and OpenCode 1.x binaries and exports `NONO_BIN`/`OPENCODE_BIN` so those suites run there. The coverage command requires Node 20.19+ or 22.12+ (the CLI and tests themselves require Node ≥ 18), and integration subprocesses must be permitted by the environment. CI runs it and uploads the report as the `coverage-html` artifact on each check run.
+`npm run coverage` runs the unit and integration suites under c8, writes an annotated HTML report to `coverage/index.html` along with a terminal summary, and enforces 90% statement, line, and function coverage across `src/` and `bin/`. Gated real-binary suites skip locally when their binaries are not configured; CI installs pinned nono and runs the pinned OpenCode 1.x and 2.x container images, exporting `NONO_BIN`/`OPENCODE_BIN` so those suites run there. The coverage command requires Node 20.19+ or 22.12+ (the CLI and tests themselves require Node ≥ 18), and integration subprocesses must be permitted by the environment. CI runs it and uploads the report as the `coverage-html` artifact on each check run.
 
 The `pages` workflow builds the documentation site from `README.md` and `docs/` with the coverage report under `/coverage/`, then deploys `_site/` to GitHub Pages. Preview it locally with `npm run coverage && npm run build:pages` and open `_site/index.html`. GitHub Pages must be enabled with GitHub Actions as the source in the repository settings.
 
@@ -395,8 +395,8 @@ AGENTS.md); they skip cleanly when their binaries are not configured:
   gated real-binary suites that skip unless their binary is pointed to:
   `NONO_BIN=/path/to/nono` (exported profile validated by real nono,
   `nono why` verdicts compared) and `OPENCODE_BIN=/path/to/opencode`
-  (boots `opencode serve` in a temp project, drives the shell endpoint,
-  and proves a violating command never reaches the stub binary).
+  (boots `opencode serve` in a temp project, drives the 1.x or 2.x shell
+  endpoint, and proves a violating command never reaches the stub binary).
 
 Layout:
 

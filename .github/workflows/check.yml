@@ -31,12 +31,43 @@ jobs:
           chmod +x "$RUNNER_TEMP/nono/nono"
           echo "NONO_BIN=$RUNNER_TEMP/nono/nono" >> "$GITHUB_ENV"
 
-      - name: Install OpenCode 1.x for integration tests
+      - name: Install OpenCode images for integration tests
         run: |
-          mkdir -p "$RUNNER_TEMP/opencode"
-          npm install --prefix "$RUNNER_TEMP/opencode" --no-audit --no-fund --no-package-lock opencode-ai@1.19.6
-          echo "OPENCODE_BIN=$RUNNER_TEMP/opencode/node_modules/.bin/opencode" >> "$GITHUB_ENV"
-          "$RUNNER_TEMP/opencode/node_modules/.bin/opencode" --version
+          mkdir -p "$RUNNER_TEMP/opencode-images"
+          workspace="$GITHUB_WORKSPACE"
+          make_opencode_wrapper() {
+            tag="$1"
+            out="$RUNNER_TEMP/opencode-images/opencode-$tag"
+            cat > "$out" <<EOF
+          #!/bin/sh
+          name="sub-sandbox-opencode-\$\$"
+          cleanup() {
+            docker kill "\$name" >/dev/null 2>&1 || true
+            docker rm -f "\$name" >/dev/null 2>&1 || true
+          }
+          trap 'cleanup; exit 143' TERM INT HUP
+          trap cleanup EXIT
+          docker run --rm --name "\$name" --network host \\
+            -v /tmp:/tmp \\
+            -v "$workspace:$workspace" \\
+            -w "\$PWD" \\
+            -e HOME -e XDG_DATA_HOME -e XDG_CONFIG_HOME -e OPENCODE_CONFIG_DIR \\
+            -e OPENCODE_PASSWORD -e OPENCODE_SERVER_PASSWORD -e PATH \\
+            --entrypoint opencode ghcr.io/anomalyco/opencode:$tag "\$@" &
+          pid=\$!
+          wait "\$pid"
+          status=\$?
+          exit "\$status"
+          EOF
+            chmod +x "$out"
+          }
+          make_opencode_wrapper 1.19.6
+          make_opencode_wrapper 2.6.5
+          echo "OPENCODE_BIN=$RUNNER_TEMP/opencode-images/opencode-1.19.6" >> "$GITHUB_ENV"
+          echo "OPENCODE_V2_BIN=$RUNNER_TEMP/opencode-images/opencode-2.6.5" >> "$GITHUB_ENV"
+          echo "OPENCODE_VERSION=1.19.6" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/opencode-images/opencode-1.19.6" --version
+          "$RUNNER_TEMP/opencode-images/opencode-2.6.5" --version
 
       - name: Unit tests
         run: npm test
@@ -54,10 +85,14 @@ jobs:
           retention-days: 14
 
       # GitHub-hosted runners permit spawning subprocesses/servers. The
-      # pinned nono and OpenCode binaries above set NONO_BIN and OPENCODE_BIN,
-      # so the real-binary integration suites execute here instead of skipping.
+      # pinned nono binary and OpenCode 1.x/2.x container images above set
+      # NONO_BIN and OPENCODE_BIN, so the real-binary integration suites
+      # execute here instead of skipping. The OpenCode 2.x image runs the
+      # same real-server suite against the V2 API.
       - name: Integration tests
-        run: npm run test:integration
+        run: |
+          npm run test:integration
+          OPENCODE_BIN="$OPENCODE_V2_BIN" OPENCODE_VERSION=2.6.5 node --test test/integration/opencode-binary.test.js
 
       - name: Relative links resolve
         run: |

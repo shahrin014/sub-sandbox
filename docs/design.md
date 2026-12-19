@@ -262,7 +262,7 @@ sequenceDiagram
     end
 ```
 
-On OpenCode 1.x the same `/session/:id/shell` endpoint reaches `tool.execute.before` in the tested host flow. The V1 `shell.env` hook injects the alias `PATH`. That flow is covered by `test/integration/opencode-binary.test.js` when `OPENCODE_BIN` is set.
+On OpenCode 1.x the same `/session/:id/shell` endpoint reaches `tool.execute.before` in the tested host flow. The V1 `shell.env` hook injects the alias `PATH`. That flow is covered by `test/integration/opencode-binary.test.js` when `OPENCODE_BIN` is set. The same suite also drives the V2 `/api/session` and `/api/shell` endpoints against a real OpenCode 2.x server; CI runs it against the pinned 1.19.6 and 2.6.5 container images.
 
 ### OpenCode 1.x
 
