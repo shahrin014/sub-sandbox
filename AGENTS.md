@@ -60,6 +60,22 @@ dependencies; plain JS ESM; Node ≥ 18 for tests/CLI.
   mediated-edge query, not a runtime block — do not flip the
   `unmatched` default to mimic it.
 
+## Documentation rules
+
+- Treat `docs/design.md`, `docs/feature-map.md`, and `README.md` as part of
+  the code change. When behavior, configuration, CLI flags, hooks, source
+  symbols, call paths, or tests change, update every affected document in
+  the same commit.
+- Describe the current state only. Never record changes as deltas,
+  changelog entries, or migration notes. Replace stale text in place.
+  Avoid words such as "now", "previously", "new", "added", "changed",
+  "removed", and tier labels unless they describe runtime behavior.
+- Keep `docs/design.md` in explanation mode and `docs/feature-map.md` in
+  reference mode. Keep their Mermaid diagrams, tables, and color palette in
+  sync with the current code.
+- Before committing, check every changed doc claim against the code:
+  symbol names, file paths, commands, flags, test files, and behavior.
+
 ## Conventions
 
 - Use conventional-commit subjects (`feat:`, `fix:`, `feat(scope):`,

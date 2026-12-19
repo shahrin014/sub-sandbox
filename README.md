@@ -358,6 +358,6 @@ Layout:
   gated real-binary tests
 - `examples/profile.json` — example nono-shaped profile with guards
 
-Status: v0.1.0 — CLI-command guards only, per the first specification.
-Filesystem/network guard authoring remains nono's job; sub-sandbox profiles
-pass those sections through to the exported profile untouched.
+Status: CLI-command guards only. Filesystem/network guard authoring remains
+nono's job; sub-sandbox profiles pass those sections through to the exported
+profile untouched.
