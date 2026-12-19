@@ -11,7 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -114,6 +114,7 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
     ...(isV2 ? { OPENCODE_PASSWORD: PASSWORD, OPENCODE_SERVER_PASSWORD: PASSWORD } : {}),
     PATH: `${stubBin}:${process.env.PATH ?? ""}`,
   };
+  rmSync("/tmp/sub-sandbox-debug.log", { force: true });
   const child = spawn(OPENCODE_BIN, ["serve", "--port", String(port), "--hostname", "127.0.0.1"], {
     cwd: project, env, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -134,7 +135,10 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
         headers: { ...auth, ...(init.headers ?? {}) },
       });
     } catch (e) {
-      assert.fail(`request ${init.method ?? "GET"} ${url} failed: ${e.message}\n${serverLog.slice(-4000)}`);
+      const debug = existsSync("/tmp/sub-sandbox-debug.log")
+        ? `\ndebug log:\n${readFileSync("/tmp/sub-sandbox-debug.log", "utf8")}`
+        : "\ndebug log: missing";
+      assert.fail(`request ${init.method ?? "GET"} ${url} failed: ${e.message}\n${serverLog.slice(-4000)}${debug}`);
     }
     const text = await res.text();
     let json = null;
@@ -147,10 +151,15 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
     let healthy = null;
     const healthPath = isV2 ? "/api/info" : "/global/health";
     const deadline = Date.now() + 90_000;
+    const healthStart = Date.now();
     while (Date.now() < deadline) {
       try {
         const h = await fetchJson(`${base}${healthPath}`);
-        if (h.status === 200 && h.json?.version) { healthy = h.json; break; }
+        if (h.status === 200 && h.json?.version) {
+          healthy = h.json;
+          console.error(`[oc-test] healthy after ${Date.now() - healthStart}ms: ${h.json.version}`);
+          break;
+        }
       } catch { /* not up yet */ }
       await new Promise((r) => setTimeout(r, 1000));
     }

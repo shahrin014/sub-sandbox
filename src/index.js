@@ -23,6 +23,7 @@
 // argv (why semantics) before exec'ing the intended binary. Shell script
 // contents are never read or evaluated.
 
+import { appendFileSync } from "node:fs";
 import { describeGuard, formatWhy } from "./guard.js";
 import { registerShellHooks } from "./hooks.js";
 import { exportNonoProfile } from "./nono.js";
@@ -187,12 +188,17 @@ async function setupV2(ctx) {
 
 async function serverV1(input, options) {
   const debug = Boolean(process.env.SUB_SANDBOX_DEBUG);
-  if (debug) console.error("[sub-sandbox] v1 setup start");
+  const debugLog = (message) => {
+    if (!debug) return;
+    try { appendFileSync("/tmp/sub-sandbox-debug.log", `${message}\n`); } catch { /* ignore */ }
+    console.error(`[sub-sandbox] ${message}`);
+  };
+  debugLog("v1 setup start");
   const cwd = input?.directory || input?.workdir || process.cwd();
   const opts = options && typeof options === "object" ? options : {};
   const runtime = createRuntime(opts, cwd);
   const state = runtimeState(runtime);
-  if (debug) console.error(`[sub-sandbox] v1 runtime ready cwd=${cwd} guards=${state.guards.length}`);
+  debugLog(`v1 runtime ready cwd=${cwd} guards=${state.guards.length}`);
   const hooks = {};
 
   await registerShellHooks({
@@ -228,10 +234,10 @@ async function serverV1(input, options) {
   // Best-effort V1 custom tools (the helper module is host-provided in
   // .opencode/plugin installs; when it cannot be resolved, the CLI covers
   // `why`/`export` for V1 users).
-  if (debug) console.error("[sub-sandbox] v1 shell hooks registered");
+  debugLog("v1 shell hooks registered");
   try {
     const specifier = resolveV1ToolModule();
-    if (debug) console.error(`[sub-sandbox] v1 tool module ${specifier ?? "unresolved"}`);
+    debugLog(`v1 tool module ${specifier ?? "unresolved"}`);
     if (specifier) {
       const mod = await importWithTimeout(specifier, 2000);
       const tool = mod.tool;
@@ -264,7 +270,7 @@ async function serverV1(input, options) {
   } catch {
     // V1 tools unavailable in this host; enforcement hook above still applies.
   }
-  if (debug) console.error("[sub-sandbox] v1 setup done");
+  debugLog("v1 setup done");
   return hooks;
 }
 
