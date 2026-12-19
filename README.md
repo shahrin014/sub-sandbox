@@ -360,9 +360,12 @@ npm test               # core unit tests — the default gate (no network, no bi
 npm run test:integration   # only in environments that permit spawning servers/subprocesses
 npm install            # once, for the coverage reporter's dev dependency
 npm run coverage       # unit tests with a text summary and browsable HTML report
+npm run build:pages    # assemble docs + coverage report into _site/ (after coverage)
 ```
 
 `npm run coverage` runs the unit suite under c8 and writes an annotated HTML report to `coverage/index.html` along with a terminal summary. The coverage command requires Node 20.19+ or 22.12+ (the CLI and tests themselves require Node ≥ 18). CI runs it and uploads the report as the `coverage-html` artifact on each check run.
+
+The `pages` workflow builds the documentation site from `README.md` and `docs/` with the coverage report under `/coverage/`, then deploys `_site/` to GitHub Pages. Preview it locally with `npm run coverage && npm run build:pages` and open `_site/index.html`. GitHub Pages must be enabled with GitHub Actions as the source in the repository settings.
 
 Tests are split by level. Integration suites boot real binaries and
 must only be run where the environment permits spawning servers (see
