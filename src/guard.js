@@ -147,7 +147,7 @@ export function deriveRequiredFlags(segments) {
 
 // Build a guard from token segments (used by pattern compilation, nono
 // profile import, and explicit guard objects).
-export function buildGuard({ command, segments, sourcePattern, source, executable, sha256, denyTokens, denyFlags, denySequences, repeatableFlags }) {
+export function buildGuard({ command, segments, sourcePattern, source, executable, sha256, denyTokens, denyFlags, denySequences, repeatableFlags, effect = "allow" }) {
   const requiredFlags = deriveRequiredFlags(segments);
   if (repeatableFlags?.length) {
     const rep = new Set(repeatableFlags.map((f) => String(f).replace(/^--/, "").split("=")[0]));
@@ -155,6 +155,7 @@ export function buildGuard({ command, segments, sourcePattern, source, executabl
   }
   return {
     command,
+    effect,
     commandBase: basenameOf(command),
     segments,
     requiredFlags,
@@ -169,7 +170,9 @@ export function buildGuard({ command, segments, sourcePattern, source, executabl
 }
 
 // Compile a glob pattern string such as "mycommand * --parameter=value1".
-export function compilePatternGuard(pattern, source = null) {
+// effect "deny" compiles a deny guard (matching invocations are blocked;
+// used to translate deny permission rules and default-allow profiles).
+export function compilePatternGuard(pattern, source = null, effect = "allow") {
   const toks = tokenizePattern(pattern);
   if (!toks.length) throw new GuardCompileError("empty guard pattern");
   const head = toks[0];
@@ -179,7 +182,7 @@ export function compilePatternGuard(pattern, source = null) {
     );
   }
   const segments = toks.slice(1).map(segmentFromPatternToken);
-  return buildGuard({ command: head.text, segments, sourcePattern: String(pattern), source });
+  return buildGuard({ command: head.text, segments, sourcePattern: String(pattern), source, effect });
 }
 
 function normalizeExplicitPath(p) {
@@ -194,7 +197,7 @@ export function compileExplicitGuard(obj, source = null) {
   if (!obj || typeof obj !== "object") throw new GuardCompileError("guard entry must be a string or object");
   let guard;
   if (typeof obj.pattern === "string") {
-    guard = compilePatternGuard(obj.pattern, source);
+    guard = compilePatternGuard(obj.pattern, source, obj.effect === "deny" ? "deny" : "allow");
     if (obj.command && basenameOf(String(obj.command)) !== guard.commandBase) {
       throw new GuardCompileError(`guard command "${obj.command}" does not match pattern head "${guard.command}"`);
     }
@@ -209,6 +212,7 @@ export function compileExplicitGuard(obj, source = null) {
       segments: matcherToSegments(obj.argv),
       sourcePattern: null,
       source,
+      effect: obj.effect === "deny" ? "deny" : "allow",
     });
   } else {
     throw new GuardCompileError("guard object requires a pattern or an argv matcher");
@@ -365,6 +369,10 @@ export function resolveExecutablePath(argv0, cwd, env = process.env) {
   return { path: null, exists: false };
 }
 
+function argvTokensHasDynamic(argvTokens) {
+  return argvTokens.some((t) => typeof t === "object" && t.dynamic);
+}
+
 function evaluateAgainstGuard(guard, argvTokens, ctx) {
   const failures = [];
   const values = argvTokens.map(tokenText);
@@ -457,8 +465,25 @@ function evaluateSimpleCommand(cmd, env, rawHint, depth) {
   const argv0Tok = argv[0];
   const base = basenameOf(normalizeCommandPath(tokenText(argv0Tok), env));
   const byBase = env.__byBase;
-  const candidates = byBase.get(base) ?? [];
+  const allCandidates = byBase.get(base) ?? [];
+  const candidates = allCandidates.filter((g) => g.effect !== "deny");
+  const denyGuards = allCandidates.filter((g) => g.effect === "deny");
   const argv0Dynamic = typeof argv0Tok === "object" && argv0Tok.dynamic;
+
+  // Deny guards win first (mirrors nono's deny -> allow evaluation order).
+  // A deny guard applies only on a confident static match: no dynamic
+  // tokens, and the literal segment sequence matches.
+  if (denyGuards.length && !argv0Dynamic && !argvTokensHasDynamic(argv)) {
+    for (const dg of denyGuards) {
+      if (matchSegments(dg.segments, values.slice(1))) {
+        return {
+          status: "denied",
+          reasons: [{ code: "denied_by_guard", message: `matches deny guard "${dg.sourcePattern ?? dg.command}"${interpNote}` }],
+          argv: values, wrappers, guard: dg,
+        };
+      }
+    }
+  }
 
   if (!candidates.length) {
     if (argv0Dynamic && containsGuardedWord(rawHint, byBase)) {
@@ -630,6 +655,7 @@ export function evaluateCommandString(input, guards, opts = {}) {
 export function describeGuard(guard) {
   return {
     command: guard.command,
+    ...(guard.effect === "deny" ? { effect: "deny" } : {}),
     pattern: guard.sourcePattern,
     source: guard.source,
     requiredFlags: guard.requiredFlags.map((f) => ({ name: f.name, form: f.form, ...(f.value !== undefined ? { value: f.value } : {}), ...(f.valuePattern !== undefined ? { valuePattern: f.valuePattern } : {}) })),

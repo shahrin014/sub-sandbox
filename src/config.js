@@ -78,9 +78,9 @@ function collectPermissionRules(config) {
   return rules;
 }
 
-// Effective shell allow resources: the last rule for an identical resource
-// string wins, mirroring OpenCode's ordering for identical patterns.
-export function effectiveAllowResources(configsInOrder) {
+// Effective shell rules by identical-resource last-match-wins, mirroring
+// OpenCode's ordering for identical patterns.
+export function effectiveShellRules(configsInOrder) {
   const lastEffect = new Map();
   const order = [];
   for (const cfg of configsInOrder) {
@@ -89,7 +89,14 @@ export function effectiveAllowResources(configsInOrder) {
       lastEffect.set(rule.resource, rule.effect);
     }
   }
-  return order.filter((r) => lastEffect.get(r) === "allow");
+  return {
+    allow: order.filter((r) => lastEffect.get(r) === "allow"),
+    deny: order.filter((r) => lastEffect.get(r) === "deny"),
+  };
+}
+
+export function effectiveAllowResources(configsInOrder) {
+  return effectiveShellRules(configsInOrder).allow;
 }
 
 function loadFromPermissions(cwd, env, warnings) {
@@ -101,26 +108,31 @@ function loadFromPermissions(cwd, env, warnings) {
     try { configs.push(readJsoncFile(f)); }
     catch (e) { warnings.push(`could not parse opencode config ${f}: ${e.message}`); }
   }
-  for (const resource of effectiveAllowResources(configs)) {
-    let head;
-    try {
-      const toks = tokenizePattern(resource);
-      head = toks[0]?.text;
-      if (!head || (!toks[0].quoted && (head.includes("*") || head.includes("?")))) {
-        warnings.push(`permission allow "${resource}" has no literal command head; not compiled to a guard (use unmatched:"deny" to block it)`);
+  const { allow, deny } = effectiveShellRules(configs);
+  const compileAll = (resources, effect) => {
+    for (const resource of resources) {
+      let head;
+      try {
+        const toks = tokenizePattern(resource);
+        head = toks[0]?.text;
+        if (!head || (!toks[0].quoted && (head.includes("*") || head.includes("?")))) {
+          warnings.push(`permission ${effect} "${resource}" has no literal command head; not compiled to a guard (use unmatched:"deny" to block it)`);
+          continue;
+        }
+      } catch (e) {
+        warnings.push(`permission ${effect} "${resource}" skipped: ${e.message}`);
         continue;
       }
-    } catch (e) {
-      warnings.push(`permission allow "${resource}" skipped: ${e.message}`);
-      continue;
+      try {
+        guards.push(compilePatternGuard(resource, `opencode permission: ${resource}`, effect));
+      } catch (e) {
+        if (e instanceof GuardCompileError) warnings.push(`permission ${effect} "${resource}" skipped: ${e.message}`);
+        else throw e;
+      }
     }
-    try {
-      guards.push(compilePatternGuard(resource, `opencode permission: ${resource}`));
-    } catch (e) {
-      if (e instanceof GuardCompileError) warnings.push(`permission allow "${resource}" skipped: ${e.message}`);
-      else throw e;
-    }
-  }
+  };
+  compileAll(allow, "allow");
+  compileAll(deny, "deny");
   return guards;
 }
 
@@ -128,7 +140,7 @@ function dedupeGuards(guards) {
   const seen = new Set();
   const out = [];
   for (const g of guards) {
-    const key = [g.commandBase, g.executable ?? "", JSON.stringify(g.segments), JSON.stringify(g.requiredFlags.map((f) => [f.name, f.form, f.value ?? f.valuePattern ?? "", f.repeatable]))].join("|");
+    const key = [g.effect ?? "allow", g.commandBase, g.executable ?? "", JSON.stringify(g.segments), JSON.stringify(g.requiredFlags.map((f) => [f.name, f.form, f.value ?? f.valuePattern ?? "", f.repeatable]))].join("|");
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(g);

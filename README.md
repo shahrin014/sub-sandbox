@@ -225,6 +225,18 @@ pattern; under `nono run` the exported profile is defense in depth, and
 the command sandbox (`sandbox`, `can_use`) still governs what the command
 itself may do.
 
+These divergences are pinned as executable scenarios in
+`test/scenarios/nono-scenarios.js`: standard permissions in, expected
+nono JSON (`test/unit/nono-translation.test.js`), then the exported
+JSON's allow/deny behavior per argv case under both nono's evaluation
+order and the plugin's stricter guard (`test/unit/nono-behavior.test.js`),
+and finally against the real binary via `nono why`
+(`test/integration/nono-binary.test.js`, gated on `NONO_BIN`). The three
+canonical configurations are covered: allow `--parameter=value1` + deny
+`--parameter=value2`; allow `--parameter=value1` + blanket deny
+(default deny); deny `--parameter=value1` + blanket allow (default
+allow). Nothing ever executes the guarded command — `why` verdicts only.
+
 ## Tools inside OpenCode
 
 | Tool                         | What it does                                                                 |

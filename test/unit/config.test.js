@@ -43,7 +43,9 @@ test("fromPermissions tightens V2 shell allow rules and ignores deny/ask/wildcar
   const patterns = loaded.guards.map((g) => g.sourcePattern);
   assert.ok(patterns.includes("mycommand * --parameter=value1"));
   assert.ok(patterns.includes("git status *"));
-  assert.ok(!patterns.some((p) => p.includes("git push")));
+  // Deny rules compile to deny guards (no allow guard for git push).
+  assert.ok(!loaded.guards.some((g) => g.sourcePattern?.includes("git push") && g.effect !== "deny"));
+  assert.ok(loaded.guards.some((g) => g.sourcePattern?.includes("git push") && g.effect === "deny"));
   assert.ok(loaded.warnings.some((w) => w.includes('has no literal command head')));
   // the tightened guard denies what the loose glob would have allowed
   assert.equal(evaluateCommandString("mycommand --parameter=value1 --parameter=evil", loaded.guards, { cwd: project }).status, "denied");

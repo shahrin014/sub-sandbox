@@ -150,8 +150,13 @@ export function exportNonoProfile({ guards, baseProfile = null, profileName = nu
     entry.from = entry.from ?? {};
     const session = entry.from.session && typeof entry.from.session === "object" ? entry.from.session : {};
     session.sandbox = session.sandbox ?? {};
+    const hadAuthoredPolicy = Boolean(session.invocation_policy && typeof session.invocation_policy === "object");
     const policy = session.invocation_policy ?? {};
-    policy.default = "deny";
+    // Commands with any allow guard default to deny (blanket deny);
+    // commands with only deny guards keep nono's blanket-allow default.
+    // An authored base-profile default is never widened by export.
+    const desiredDefault = cmdGuards.some((g) => g.effect !== "deny") ? "deny" : "allow";
+    policy.default = hadAuthoredPolicy && policy.default ? policy.default : desiredDefault;
     policy.allow = policy.allow ?? [];
     policy.deny = policy.deny ?? [];
 
@@ -165,6 +170,10 @@ export function exportNonoProfile({ guards, baseProfile = null, profileName = nu
       const rule = { argv };
       const desc = guard.sourcePattern ?? guard.command;
       rule.reason = `sub-sandbox guard: ${desc}` + (mNotes.length ? ` (approximated by nono matcher; plugin enforces the full guard)` : "");
+      if (guard.effect === "deny") {
+        if (!existingDeny.has(ruleKey(rule))) { policy.deny.push(rule); existingDeny.add(ruleKey(rule)); }
+        continue;
+      }
       if (!existingAllow.has(ruleKey(rule))) { policy.allow.push(rule); existingAllow.add(ruleKey(rule)); }
       const { denies, notes: dNotes } = synthesizedDenies(guard, cmdGuards);
       notes.push(...dNotes.map((n) => `${base}: ${n}`));
@@ -219,6 +228,34 @@ export function profileToGuards(profile, source) {
       continue; // sandbox shorthand without argv policy: nothing to guard
     }
     if (!sessionPolicy) continue;
+    // Default-allow policies: the deny rules are the meaningful guards
+    // (blanket-allow is the absence of restriction). Convert each deny
+    // rule to a deny guard; allow rules are redundant under default
+    // allow and are not converted (the plugin's allow guards would
+    // restrict more than the profile intends).
+    const defaultDecision = typeof sessionPolicy.default === "string"
+      ? sessionPolicy.default
+      : sessionPolicy.default?.decision;
+    if (defaultDecision === "allow") {
+      if (Array.isArray(sessionPolicy.allow) && sessionPolicy.allow.length) {
+        warnings.push(`profile ${source}: command "${name}" uses default allow; its allow rules are redundant and ignored by the plugin (deny rules converted)`);
+      }
+      for (const rule of sessionPolicy.deny ?? []) {
+        if (!rule?.argv) {
+          warnings.push(`profile ${source}: command "${name}" deny rule without an argv matcher is treated as denying all arguments`);
+          guards.push(buildGuard({ command: name, segments: [{ type: "any" }], sourcePattern: `${name} *`, source, executable, sha256, effect: "deny" }));
+          continue;
+        }
+        try {
+          const segments = matcherToSegments(rule.argv);
+          const patternText = [name, ...quoteTokensForPattern(segments)].join(" ");
+          guards.push(buildGuard({ command: name, segments, sourcePattern: patternText, source, executable, sha256, effect: "deny" }));
+        } catch (e) {
+          warnings.push(`profile ${source}: command "${name}" deny rule skipped: ${e.message}`);
+        }
+      }
+      continue;
+    }
     if (Array.isArray(sessionPolicy.approve) && sessionPolicy.approve.length) {
       warnings.push(`profile ${source}: command "${name}" has approve rules; the plugin cannot prompt per-command and ignores them (use allow/deny)`);
     }

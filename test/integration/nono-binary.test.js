@@ -1,6 +1,10 @@
 // Integration with a real `nono` binary (gated on NONO_BIN).
-// Verifies that profiles exported by sub-sandbox are accepted by nono
-// itself and that `nono why` reaches the same verdicts as the plugin.
+// For every scenario in test/scenarios/nono-scenarios.js: export the
+// translation to a nono profile, validate it with `nono profile validate`,
+// then check each argv case with `nono why --json` — the exact feature
+// this suite exists to exercise. Commands are never executed; `nono why`
+// is a pure policy query. Run only in environments that permit spawning
+// the binary (see AGENTS.md).
 // Usage: NONO_BIN=/path/to/nono npm run test:integration
 
 import { test } from "node:test";
@@ -10,42 +14,53 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { SCENARIOS } from "../scenarios/nono-scenarios.js";
 
 const execFileAsync = promisify(execFile);
 const NONO_BIN = process.env.NONO_BIN;
 const bin = resolve("bin/sub-sandbox.js");
 const opts = { skip: !NONO_BIN && "set NONO_BIN=/path/to/nono to run the real-nono integration test" };
 
-async function run(binPath, args, optsEnv) {
+async function run(binPath, args, env) {
   try {
-    const { stdout, stderr } = await execFileAsync(binPath, args, { timeout: 60_000, env: optsEnv });
+    const { stdout, stderr } = await execFileAsync(binPath, args, { timeout: 60_000, env });
     return { code: 0, stdout, stderr };
   } catch (e) {
     return { code: e.code ?? 1, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
   }
 }
 
-test("exported profile validates under real nono and nono why agrees", opts, async () => {
-  const home = mkdtempSync(join(tmpdir(), "sub-sandbox-nono-"));
-  const configHome = join(home, ".config");
-  const profilesDir = join(configHome, "nono", "profiles");
-  mkdirSync(profilesDir, { recursive: true });
-  const profilePath = join(profilesDir, "sub-sandbox-test.json");
+for (const scenario of SCENARIOS) {
+  test(`nono why [${scenario.id}]: ${scenario.title}`, opts, async () => {
+    const home = mkdtempSync(join(tmpdir(), "sub-sandbox-nono-"));
+    const configHome = join(home, ".config");
+    const profilesDir = join(configHome, "nono", "profiles");
+    mkdirSync(profilesDir, { recursive: true });
+    const profilePath = join(profilesDir, `${scenario.id}.json`);
+    const env = { ...process.env, XDG_CONFIG_HOME: configHome, HOME: home };
 
-  const exp = await run(process.execPath, [bin, "export", "--name=sub-sandbox-test", "--guard=mycommand * --parameter=value1", `--out=${profilePath}`], process.env);
-  assert.equal(exp.code, 0, exp.stderr);
+    // Export from the guards loaded from the scenario's standard
+    // permissions (same load path as the unit translation tests).
+    const { loadScenario } = await import("../scenarios/helpers.js");
+    const { loaded } = loadScenario(scenario);
+    const { exportNonoProfile } = await import("../../src/nono.js");
+    const { profile } = exportNonoProfile({ guards: loaded.guards, profileName: scenario.id });
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(profilePath, JSON.stringify(profile, null, 2));
 
-  const env = { ...process.env, XDG_CONFIG_HOME: configHome, HOME: home };
+    const validate = await run(NONO_BIN, ["profile", "validate", profilePath], env);
+    assert.equal(validate.code, 0, `nono profile validate failed:\n${validate.stdout}\n${validate.stderr}`);
 
-  const validate = await run(NONO_BIN, ["profile", "validate", profilePath], env);
-  assert.equal(validate.code, 0, `nono profile validate failed:\n${validate.stdout}\n${validate.stderr}`);
-  assert.match(validate.stdout + validate.stderr, /valid/);
-
-  const whyGood = await run(NONO_BIN, ["--silent", "why", "--json", "--profile", "sub-sandbox-test", "--command", "mycommand", "--", "--parameter=value1"], env);
-  const goodJson = JSON.parse(whyGood.stdout.slice(whyGood.stdout.indexOf("{")));
-  assert.equal(goodJson.status, "allowed");
-
-  const whyEvil = await run(NONO_BIN, ["--silent", "why", "--json", "--profile", "sub-sandbox-test", "--command", "mycommand", "--", "--parameter=evil"], env);
-  const evilJson = JSON.parse(whyEvil.stdout.slice(whyEvil.stdout.indexOf("{")));
-  assert.equal(evilJson.status, "denied");
-});
+    for (const c of scenario.cases) {
+      const why = await run(NONO_BIN, [
+        "--silent", "why", "--json", "--profile", scenario.id,
+        "--command", scenario.command, "--", ...c.argv,
+      ], env);
+      const out = why.stdout.slice(why.stdout.indexOf("{"));
+      const verdict = JSON.parse(out);
+      // nono why reports "allowed" / "denied"; scenarios use "allow" / "deny".
+      const normalized = verdict.status === "denied" ? "deny" : verdict.status === "allowed" ? "allow" : verdict.status;
+      assert.equal(normalized, c.nono, `nono why argv=[${c.argv.join(" ")}] (${c.note})`);
+    }
+  });
+}
