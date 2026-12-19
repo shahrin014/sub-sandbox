@@ -358,7 +358,11 @@ Reporting is configured in plugin options:
 ```console
 npm test               # core unit tests — the default gate (no network, no binaries)
 npm run test:integration   # only in environments that permit spawning servers/subprocesses
+npm install            # once, for the coverage reporter's dev dependency
+npm run coverage       # unit tests with a text summary and browsable HTML report
 ```
+
+`npm run coverage` runs the unit suite under c8 and writes an annotated HTML report to `coverage/index.html` along with a terminal summary. The coverage command requires Node 20.19+ or 22.12+ (the CLI and tests themselves require Node ≥ 18). CI runs it and uploads the report as the `coverage-html` artifact on each check run.
 
 Tests are split by level. Integration suites boot real binaries and
 must only be run where the environment permits spawning servers (see

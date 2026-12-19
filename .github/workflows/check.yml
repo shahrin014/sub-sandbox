@@ -16,9 +16,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+
+      - name: Install dev dependencies
+        run: npm ci
 
       - name: Unit tests
         run: npm test
+
+      - name: Unit coverage
+        if: always()
+        run: npm run coverage
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-html
+          path: coverage/
+          retention-days: 14
 
       # GitHub-hosted runners permit spawning subprocesses/servers, so the
       # integration suite runs here; the binary-gated suites skip cleanly
