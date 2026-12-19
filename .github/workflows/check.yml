@@ -58,7 +58,7 @@ jobs:
             -v "$node_bin:/usr/local/bin/node:ro" \\
             -w "\$PWD" \\
             -e HOME -e XDG_DATA_HOME -e XDG_CONFIG_HOME -e OPENCODE_CONFIG_DIR \\
-            -e OPENCODE_DISABLE_MODELS_FETCH \\
+            -e OPENCODE_DISABLE_MODELS_FETCH -e SUB_SANDBOX_DEBUG \\
             -e OPENCODE_PASSWORD -e OPENCODE_SERVER_PASSWORD -e PATH \\
             --entrypoint opencode ghcr.io/anomalyco/opencode:$tag "\$@" &
           pid=\$!

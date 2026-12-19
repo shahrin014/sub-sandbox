@@ -110,6 +110,7 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
     XDG_CONFIG_HOME: join(home, ".config"),
     OPENCODE_CONFIG_DIR: join(home, ".config", "opencode"),
     OPENCODE_DISABLE_MODELS_FETCH: "1",
+    SUB_SANDBOX_DEBUG: "1",
     ...(isV2 ? { OPENCODE_PASSWORD: PASSWORD, OPENCODE_SERVER_PASSWORD: PASSWORD } : {}),
     PATH: `${stubBin}:${process.env.PATH ?? ""}`,
   };
