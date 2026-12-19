@@ -1,6 +1,6 @@
 {
   "name": "opencode-sub-sandbox",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "OpenCode plugin that compiles shell permission globs into strict CLI guards and exports them as nono profiles",
   "type": "module",
   "main": "./src/index.js",
