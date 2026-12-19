@@ -73,7 +73,7 @@ export function materializeShims({ guards, unmatched = "allow", cwd = process.cw
   mkdirSync(dir);
   const configPath = join(rootDir, "shim-config.json");
   const resolvedRuntime = runtime ?? resolveRuntimePath(env);
-  const config = { guards, unmatched, cwd, shimDir: dir, command: commandNames, report };
+  const config = { guards, unmatched, cwd, shimDir: dir, report };
   writeFileSync(configPath, JSON.stringify(config, null, 2));
 
   const files = [];

@@ -246,6 +246,20 @@ export function formatReport(summary) {
   return lines.join("\n");
 }
 
+export function verdictReportFields(verdict) {
+  const reasons = Array.isArray(verdict?.reasons) ? verdict.reasons : [];
+  const first = reasons.find((r) => r.code !== "guard_match") ?? reasons[0];
+  const deniedSub = verdict?.subcommands?.find((c) => c.status === "denied");
+  const subGuard = deniedSub?.guard?.pattern ?? deniedSub?.guard?.sourcePattern;
+  return {
+    reasonCode: first?.code ?? "denied",
+    reason: first?.message ?? "guard denied this command",
+    commandName: deniedSub?.argv?.[0],
+    guard: subGuard ?? first?.guard?.pattern ?? first?.guard?.sourcePattern,
+    subcommands: verdict?.subcommands,
+  };
+}
+
 export function createReporter(rawOptions, { env = process.env, cwd = process.cwd() } = {}) {
   const config = normalizeReportConfig(rawOptions, { env, cwd });
 
@@ -258,14 +272,12 @@ export function createReporter(rawOptions, { env = process.env, cwd = process.cw
     let guard = input.guard;
     let subcommands = input.subcommands;
     if (verdict) {
-      const first = verdict.reasons?.find((r) => r.code !== "guard_match") ?? verdict.reasons?.[0];
-      reasonCode ??= first?.code ?? "denied";
-      reason ??= first?.message ?? "guard denied this command";
-      const deniedSub = verdict.subcommands?.find((c) => c.status === "denied");
-      commandName ??= deniedSub?.argv?.[0];
-      const subGuard = deniedSub?.guard?.pattern ?? deniedSub?.guard?.sourcePattern;
-      guard ??= subGuard ?? first?.guard?.pattern ?? first?.guard?.sourcePattern;
-      subcommands ??= verdict.subcommands;
+      const fields = verdictReportFields(verdict);
+      reasonCode ??= fields.reasonCode;
+      reason ??= fields.reason;
+      commandName ??= fields.commandName;
+      guard ??= fields.guard;
+      subcommands ??= fields.subcommands;
     }
     return appendReportEvent(config, {
       ...input,

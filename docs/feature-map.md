@@ -8,21 +8,24 @@ This document maps each feature to its source, entry points, tests, and call pat
 |---|---|---|---|
 | Guard compilation, pattern segments, required flags, deny rules | `src/guard.js`: `compilePatternGuard()`, `compileExplicitGuard()`, `buildGuard()`, `deriveRequiredFlags()` | Config loading, CLI, profile import | `test/unit/guard.test.js` |
 | Shell scanner, wrappers, compound commands, exec forms, dynamic tokens | `src/shell.js`: `parseShell()`, `resolveSimpleCommand()`, `classifyExec()`, `normalizeCommandPath()` | `evaluateCommandString()` | `test/unit/shell.test.js` |
-| Command string evaluation and `why` rendering | `src/guard.js`: `evaluateCommandString()`, `evaluateArgv()`, `formatWhy()`, `describeGuard()`. Both entry points share `evaluateGuardTokens()`. Nested exec forms use `evaluateNestedString()` and `prefixReasons()`. | Hooks, CLI `why`, `sub_sandbox_why`, alias runner | `test/unit/guard.test.js`, `test/unit/shims.test.js` |
-| OpenCode 2.x enforcement layers | `src/index.js`: `setupV2()`, shared `createRuntime()`, `injectShimEnv()`, `denyOrThrow()`, event-stream subscription | `permission.evaluate`, `tool.execute.before`, `shell.create.before` | `test/integration/plugin.test.js` |
-| OpenCode 1.x compatibility | `src/index.js`: `serverV1()`, shared `createRuntime()`, `injectShimEnv()`, `denyOrThrow()`, `event` hook | `tool.execute.before`, `shell.env`, `dispose`, optional `sub_sandbox_*` tools | `test/integration/plugin.test.js`, `test/integration/opencode-binary.test.js` |
+| Command string evaluation, argv evaluation, and `why` rendering | `src/guard.js`: `evaluateCommandString()` and `evaluateArgv()` as thin input adapters, shared `evaluateGuardTokens()` policy engine, `formatWhy()`, `describeGuard()`. Nested exec forms use `evaluateNestedString()` and `prefixReasons()`. | Runtime, OpenCode hooks, CLI `why`, `sub_sandbox_why`, alias runner | `test/unit/guard.test.js`, `test/unit/shims.test.js`, `test/unit/architecture.test.js` |
+| Runtime context | `src/runtime.js`: `createRuntime()`, `runtime.evaluateCommand()`, `runtime.evaluateArgv()`, `runtime.deny()`, `runtime.injectShims()`, `runtime.dispose()`, `runtimeState()`, `attachRuntimeAbort()` | Plugin startup, hooks, tools, session reporting | `test/unit/architecture.test.js`, `test/integration/plugin.test.js` |
+| Host-neutral shell hooks | `src/hooks.js`: `registerShellHooks()`, `createShellHookHandlers()`, `sessionIDFromShellEvent()` | V2 `setupV2()`, V1 `serverV1()` registration callbacks | `test/unit/architecture.test.js`, `test/integration/plugin.test.js` |
+| Shared verdict denial and reporting | `src/verdict.js`: `verdictMessage()`, `recordVerdict()`, `applyVerdict()`. `src/report.js`: `verdictReportFields()`, `createReporter()`, `appendReportEvent()`. | `runtime.deny()`, hook handlers, `bin/shim.js`, session reports | `test/unit/architecture.test.js`, `test/unit/report.test.js`, `test/integration/shims.test.js` |
+| OpenCode 2.x enforcement layers | `src/index.js`: `setupV2()`, `registerShellHooks()` registration callbacks, event-stream subscription; `src/runtime.js`: shared runtime, shims, reporting, disposal | `permission.evaluate`, `tool.execute.before`, `shell.create.before` | `test/integration/plugin.test.js` |
+| OpenCode 1.x compatibility | `src/index.js`: `serverV1()`, `registerShellHooks()` registration callbacks, `event` hook; `src/runtime.js`: shared runtime, shims, reporting, disposal | `tool.execute.before`, `shell.env`, `dispose`, optional `sub_sandbox_*` tools | `test/integration/plugin.test.js`, `test/integration/opencode-binary.test.js` |
 | Active OpenCode config directory resolution | `src/paths.js`: `activeOpenCodeConfigDir()` | Config loading, report path default | `test/unit/config.test.js`, `test/unit/report.test.js` |
 | Read-only tools inside OpenCode | `src/index.js`: `whyContent()`, `exportContent()`, `guardsContent()` | `sub_sandbox_why`, `sub_sandbox_export_nono`, `sub_sandbox_guards` | `test/integration/plugin.test.js` |
-| PATH alias generation for shell scripts | `src/shims.js`: `materializeShims()`, `shimScript()`, `prependShimToPath()`, `resolveRuntimePath()` | `setupV2()`, `serverV1()` | `test/unit/shims.test.js`, `test/integration/shims.test.js` |
-| Alias runner at command call time | `bin/shim.js`: `main()` | Generated wrapper in shim directory | `test/integration/shims.test.js` |
+| PATH alias generation for shell scripts | `src/shims.js`: `materializeShims()`, `shimScript()`, `prependShimToPath()`, `resolveRuntimePath()`. The shared config is `{guards, unmatched, cwd, shimDir, report}`. | `runtime.injectShims()`, `setupV2()`, `serverV1()` | `test/unit/shims.test.js`, `test/unit/architecture.test.js`, `test/integration/shims.test.js` |
+| Alias runner at command call time | `bin/shim.js`: `main()` using `evaluateArgv()` and shared `applyVerdict()` | Generated wrapper in shim directory | `test/unit/architecture.test.js`, `test/integration/shims.test.js` |
 | Configuration loading and precedence | `src/config.js`: `loadGuardConfig()`, `opencodeConfigCandidates()`, `effectiveShellRules()`. `src/paths.js`: `activeOpenCodeConfigDir()`. | Plugin startup, CLI | `test/unit/config.test.js` |
 | JSONC parsing for configs and profiles | `src/jsonc.js`: `parseJsonc()` | `src/config.js` | `test/unit/jsonc.test.js` |
 | Export to nono profile | `src/nono.js`: `exportNonoProfile()`, `guardToMatcher()`, `synthesizedDenies()` | CLI `export`, `sub_sandbox_export_nono` | `test/unit/nono.test.js`, `test/unit/nono-translation.test.js` |
 | Import from nono profile | `src/nono.js`: `profileToGuards()`, `guardFromPolicyRule()`, `denyRuleToSequence()`, `extensionToGuards()`, `matcherToSegments()` | `loadGuardConfig()` | `test/unit/nono.test.js`, `test/unit/nono-permutations.test.js` |
 | Export behavior comparison against nono rules | `test/scenarios/nono-scenarios.js`, `test/scenarios/helpers.js` | Scenario tests | `test/unit/nono-behavior.test.js`, `test/integration/nono-binary.test.js` |
-| Session reports | `src/report.js`: `createReporter()`, `appendReportEvent()`, `summarizeEvents()`, `readSessionSummary()`, `formatReport()`, `defaultReportDir()`. `src/shims.js` and `bin/shim.js` carry alias report config. | Hook denials, alias denials, V1/V2 session events, plugin cleanup, CLI `report` | `test/unit/report.test.js`, `test/integration/plugin.test.js`, `test/integration/shims.test.js`, `test/integration/cli.test.js` |
+| Session reports | `src/report.js`: `createReporter()`, `appendReportEvent()`, `verdictReportFields()`, `summarizeEvents()`, `readSessionSummary()`, `formatReport()`, `defaultReportDir()`. `src/verdict.js` centralizes verdict messages and reporting for hooks and alias denials. `src/shims.js` and `bin/shim.js` carry alias report config. | Hook denials through `runtime.deny()`, alias denials, V1/V2 session events, plugin cleanup, CLI `report` | `test/unit/report.test.js`, `test/unit/architecture.test.js`, `test/integration/plugin.test.js`, `test/integration/shims.test.js`, `test/integration/cli.test.js` |
 | CLI commands, repeated `--guard=` flags, reports, and exit codes | `bin/sub-sandbox.js`: `main()`, single-pass `parseArgs()` | `sub-sandbox why`, `sub-sandbox export`, `sub-sandbox guards`, `sub-sandbox report` | `test/integration/cli.test.js` |
-| Fail-closed misconfiguration | `src/index.js`: `buildState()`, `makeEvaluator()`, `createRuntime()`. `src/guard.js` parse failures. `bin/shim.js` config read failure. | Plugin startup, hooks, alias runner | `test/unit/config.test.js`, `test/integration/plugin.test.js` |
+| Fail-closed misconfiguration | `src/runtime.js`: `createRuntime()` marks broken state; `runtime.evaluateCommand()` and `runtime.evaluateArgv()` return `misconfigured` denials. `src/guard.js` parse failures. `bin/shim.js` config read failure. | Plugin startup, hooks, alias runner | `test/unit/config.test.js`, `test/unit/architecture.test.js`, `test/integration/plugin.test.js` |
 
 ## Feature clusters
 
@@ -31,6 +34,7 @@ flowchart TB
   subgraph Core["Guard core"]
     GUARD["src/guard.js"]
     SHELL["src/shell.js"]
+    VERDICT["src/verdict.js"]
   end
 
   subgraph Config["Configuration"]
@@ -41,6 +45,9 @@ flowchart TB
 
   subgraph Host["OpenCode host"]
     INDEX["src/index.js"]
+    HOOKS["src/hooks.js"]
+    RUNTIME["src/runtime.js"]
+    REPORT["src/report.js"]
   end
 
   subgraph Alias["Script alias"]
@@ -59,12 +66,19 @@ flowchart TB
   NONO --> GUARD
   NONO --> SHELL
   GUARD --> SHELL
-  INDEX --> CONFIG
-  INDEX --> GUARD
+  INDEX --> HOOKS
+  INDEX --> RUNTIME
   INDEX --> NONO
-  INDEX --> SHIMS
+  HOOKS --> RUNTIME
+  RUNTIME --> CONFIG
+  RUNTIME --> GUARD
+  RUNTIME --> SHIMS
+  RUNTIME --> REPORT
+  RUNTIME --> VERDICT
+  VERDICT --> REPORT
   SHIMS --> RUNNER
   RUNNER --> GUARD
+  RUNNER --> VERDICT
   CLI --> CONFIG
   CLI --> GUARD
   CLI --> NONO
@@ -76,7 +90,7 @@ flowchart TB
   classDef nono fill:#cffafe,stroke:#0e7490,stroke-width:1.5px,color:#083344
 
   class CONFIG,JSONC input
-  class GUARD,SHELL,INDEX,CLI,TOOLS process
+  class GUARD,SHELL,VERDICT,INDEX,HOOKS,RUNTIME,REPORT,CLI,TOOLS process
   class SHIMS,RUNNER alias
   class NONO nono
 
@@ -95,7 +109,7 @@ flowchart TB
 | Session shell call with `!` on V2 | `shell.create.before` | Checked by PATH alias wrapper and `bin/shim.js` | Direct session-shell endpoint bypasses permission and tool hooks. |
 | Shell tool call on V1 | `tool.execute.before` | Checked by PATH alias wrapper and `bin/shim.js` | `shell.env` injects the shim directory into `PATH`. |
 | Session shell call on V1 | `tool.execute.before` in the tested host flow | Checked by PATH alias wrapper and `bin/shim.js` | `shell.env` injects the shim directory into `PATH`. Covered by the gated binary test. |
-| Script run by either host path | Script file is not read. Alias checks final argv at call time through `evaluateArgv()` and shared `evaluateGuardTokens()`. | Denied command returns exit code 126 before the real binary runs. | Bypassed by an absolute path, a `PATH` override, or direct `execve` without PATH lookup. |
+| Script run by either host path | Script file is not read. Alias checks final argv at call time through `evaluateArgv()` and shared `evaluateGuardTokens()`; denial handling uses shared verdict helpers. | Denied command returns exit code 126 before the real binary runs. | Bypassed by an absolute path, a `PATH` override, or direct `execve` without PATH lookup. |
 | Guarded command called directly with a path such as `/usr/bin/mycommand` | `evaluateCommandString()` on the command line | Not applicable | Blocks only when the full command line is visible to a hook or parser layer. |
 | `sub-sandbox why` or `sub_sandbox_why` | `evaluateCommandString()` | Not executed | Read-only decision check. Exit code 0 means allowed, 1 means denied, 2 means usage or config error. |
 | Any shell path without a nono profile | Plugin hooks and PATH alias | Checked by PATH alias wrapper and `bin/shim.js` | CLI guards only. Filesystem and network access follows OpenCode and host policy. |
@@ -124,8 +138,9 @@ flowchart TB
 | Unit | `test/unit/report.test.js` | Active config directory paths, denial event redaction, session summaries, live report folding, disabled and failed writes. |
 | Unit | `test/unit/nono.test.js`, `test/unit/nono-translation.test.js`, `test/unit/nono-behavior.test.js`, `test/unit/nono-permutations.test.js` | Profile translation, approximation fidelity, default-allow deny conversion and warnings, scenario behavior, import round trips. |
 | Unit | `test/unit/shims.test.js` | Alias config generation and `evaluateArgv()` verdicts. |
+| Unit | `test/unit/architecture.test.js` | Immutable runtime API, command-string/argv parity, hook-to-shim handoff, shared config shape, misconfiguration fail-closed behavior, and denial reporting consistency across `permission`, `tool`, `shell`, and `alias` layers. |
 | Integration | `test/integration/plugin.test.js` | V1 and V2 host hooks, permission hardening, `!`-equivalent shell creation path, script non-inspection, tools, round trip, session report recording and finalization. |
-| Integration | `test/integration/shims.test.js` | Real script processes hitting alias wrappers for allow and deny guards, alias report events, stdin/stdout/stderr passthrough, redirection, pipelines, and exit status. |
+| Integration | `test/integration/shims.test.js` | Real script processes hitting alias wrappers for allow and deny guards, alias report events, stdin/stdout/stderr passthrough, redirection, pipelines, exit status, and expected bypasses for absolute paths and `PATH` overrides. |
 | Integration | `test/integration/cli.test.js` | CLI subcommands, repeated `--guard` flags, report queries, and exit codes. |
 | Integration, gated | `test/integration/opencode-binary.test.js` | Real OpenCode 1.x server blocks a violating shell endpoint call before the stub binary runs. |
 | Integration, gated | `test/integration/nono-binary.test.js` | Real nono validates exported profiles and returns expected `why` verdicts. |

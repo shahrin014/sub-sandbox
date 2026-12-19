@@ -13,7 +13,7 @@ import { accessSync, constants, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { delimiter } from "node:path";
 import { evaluateArgv, resolveExecutablePath } from "../src/guard.js";
-import { appendReportEvent } from "../src/report.js";
+import { applyVerdict } from "../src/verdict.js";
 
 function fail(message, code) {
   console.error(`[sub-sandbox] ${message}`);
@@ -64,23 +64,18 @@ function main() {
     resolveExecutable: () => (realPath ? { path: realPath, exists: true } : { path: pinned ?? command, exists: false }),
   });
 
-  if (verdict.status === "denied") {
-    const first = verdict.reasons.find((r) => r.code !== "guard_match") ?? verdict.reasons[0];
-    const reasonCode = first?.code ?? "denied";
-    const reason = first?.message ?? "guard denied this command";
-    try {
-      appendReportEvent(config.report ?? { enabled: false }, {
-        sessionID: process.env.SUB_SANDBOX_SESSION_ID || process.env.OPENCODE_SESSION_ID || null,
-        layer: "alias",
-        command,
-        commandName: command,
-        argv: [command, ...args],
-        cwd,
-        reasonCode,
-        reason,
-      });
-    } catch { /* reporting must never change the denial path */ }
-    fail(`denied (${reasonCode}): ${reason} (alias for ${command})`, 126);
+  const error = applyVerdict(verdict, {
+    sessionID: process.env.SUB_SANDBOX_SESSION_ID || process.env.OPENCODE_SESSION_ID || null,
+    layer: "alias",
+    command,
+    commandName: command,
+    argv: [command, ...args],
+    cwd,
+    report: config.report ?? { enabled: false },
+  });
+  if (error) {
+    console.error(`${error.message} (alias for ${command})`);
+    process.exit(126);
   }
 
   if (!realPath) fail(`${command}: intended binary not found on PATH (excluding shim directory)`, 127);

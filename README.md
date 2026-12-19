@@ -65,7 +65,20 @@ For a walkthrough of the enforcement layers and call paths, see [docs/design.md]
 
    The alias runner is `bin/shim.js`, stored with the compiled guard
    config in a private temp directory and invoked by the wrapper with the
-   runtime's absolute path.
+   runtime's absolute path. The wrapper only passes the shared config path,
+   the original command name, and argv; executable resolution, denial
+   handling, and spawning live in the runner.
+
+   **Single policy engine, shared runtime.** Guard compilation and
+   `evaluateGuardTokens()` verdict decisions live in one policy engine.
+   `evaluateCommandString()` is the command-string input adapter (shell
+   parsing plus nested and compound detection) and `evaluateArgv()` is the
+   final-argv adapter. The plugin constructs one immutable runtime context
+   per startup with the compiled guards, unmatched mode, working directory,
+   misconfiguration state, errors and warnings, reporter, and shim
+   instance. Host-neutral handlers in `src/hooks.js` adapt V2 and V1 events
+   into that runtime, and `src/verdict.js` formats and records denials for
+   hooks and the alias runner consistently.
 
 3. **`why` check.** `sub_sandbox_why` tool inside OpenCode, or the CLI:
 
@@ -374,7 +387,8 @@ AGENTS.md); they skip cleanly when their binaries are not configured:
 - `test/unit/` — core features in isolation: shell parsing, guard
   compilation/evaluation (Features 1–2), nono export/import translation
   (Features 1 and 4), guard-config loading (options, profiles, OpenCode
-  permissions), JSONC parsing.
+  permissions), JSONC parsing, and runtime architecture parity/handoff/
+  reporting tests.
 - `test/integration/` — the plugin as OpenCode sees it: host-simulated
   V1/V2 hook and tool flows (including guard denials at the `ask` layer
   and export→re-import round trips), the CLI as a subprocess, plus two
@@ -387,7 +401,10 @@ AGENTS.md); they skip cleanly when their binaries are not configured:
 Layout:
 
 - `src/shell.js` — shell scanner, wrapper unwrapping, exec-form classification
-- `src/guard.js` — pattern compilation, guard evaluation, `why` rendering
+- `src/guard.js` — pattern compilation, shared guard verdict engine, adapters, `why` rendering
+- `src/runtime.js` — immutable runtime context, evaluation, denial, PATH injection, and disposal
+- `src/hooks.js` — host-neutral shell hook handlers and host registration adapter
+- `src/verdict.js` — shared verdict denial messages and report/error helpers
 - `src/nono.js` — guard ↔ nono profile translation both ways
 - `src/config.js` — loading guards from options, profiles, and OpenCode permissions
 - `src/paths.js` — active OpenCode config directory resolution
@@ -395,9 +412,9 @@ Layout:
 - `src/jsonc.js` — JSONC parser for `opencode.json(c)` / profiles
 - `src/index.js` — the OpenCode plugin (V2 `setup` + V1 `server` hooks/tools)
 - `src/shims.js` — PATH alias/shim directory generation (standard shell-script guard)
-- `bin/shim.js` — the alias runner: checks guards, then invokes the intended binary
+- `bin/shim.js` — the alias runner: checks guards, resolves the binary, then invokes it
 - `bin/sub-sandbox.js` — the `why`/`export`/`guards`/`report` CLI
-- `test/unit/` — core guard/shell/nono/config tests
+- `test/unit/` — core guard/shell/nono/config/runtime architecture tests
 - `test/integration/` — plugin-host, alias/shim script execution, CLI, and
   gated real-binary tests
 - `examples/profile.json` — example nono-shaped profile with guards
