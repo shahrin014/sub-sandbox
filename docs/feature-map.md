@@ -144,3 +144,5 @@ flowchart TB
 | Integration | `test/integration/cli.test.js` | CLI subcommands, repeated `--guard` flags, report queries, and exit codes. |
 | Integration, gated | `test/integration/opencode-binary.test.js` | Real OpenCode 1.x server blocks a violating shell endpoint call before the stub binary runs. |
 | Integration, gated | `test/integration/nono-binary.test.js` | Real nono validates exported profiles and returns expected `why` verdicts. |
+
+The gated suites run when `OPENCODE_BIN` and `NONO_BIN` are set. The CI check workflow installs pinned nono and OpenCode 1.x binaries, exports both variables, and runs the full unit, coverage, and integration suites without skipping those tests.
