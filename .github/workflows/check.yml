@@ -48,6 +48,8 @@ jobs:
           import re, os, glob
           bad = []
           for f in glob.glob('**/*.md', recursive=True):
+              if f.startswith(('node_modules/', 'coverage/')):
+                  continue
               for m in re.finditer(r'\]\(([^)\s]+)\)', open(f, encoding='utf-8').read()):
                   p = m.group(1).split('#')[0]
                   if p and '://' not in p and not p.startswith('mailto:'):
