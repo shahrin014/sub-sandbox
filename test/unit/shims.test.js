@@ -1,0 +1,80 @@
+// Alias/shim unit tests: the same guard/why engine applied to a final
+// argv (what a PATH alias receives), and generation of the alias wrappers.
+// Executing the wrappers is covered in test/integration/shims.test.js.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadPermissions } from "../scenarios/helpers.js";
+import { compileExplicitGuard, evaluateArgv, evaluateCommandString, formatWhy } from "../../src/guard.js";
+import { materializeShims, prependShimToPath } from "../../src/shims.js";
+
+test("evaluateArgv: explicit deny rule denies that argv, blanket-allow passes the rest", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "sub-sandbox-shim-unit-"));
+  const { loaded } = loadPermissions([
+    { action: "shell", resource: "*", effect: "allow" },
+    { action: "shell", resource: "mycommand * --parameter=value1", effect: "deny" },
+  ], "shim-deny");
+  const denied = evaluateArgv("mycommand", ["--parameter=value1"], loaded.guards, { cwd });
+  assert.equal(denied.status, "denied");
+  assert.ok(denied.reasons.some((r) => r.code === "denied_by_guard"));
+  const allowed = evaluateArgv("mycommand", ["--parameter=value2"], loaded.guards, { cwd });
+  assert.equal(allowed.status, "unguarded");
+  // why agrees on the same policy
+  assert.match(formatWhy("mycommand --parameter=value1", evaluateCommandString("mycommand --parameter=value1", loaded.guards, { cwd })), /DENIED/);
+});
+
+test("evaluateArgv: allow rule denies wrong value and permits the mandatory value", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "sub-sandbox-shim-unit-"));
+  const { loaded } = loadPermissions([
+    { action: "shell", resource: "mycommand * --parameter=value1", effect: "allow" },
+  ], "shim-allow");
+  assert.equal(evaluateArgv("mycommand", ["--parameter=value1"], loaded.guards, { cwd }).status, "allowed");
+  assert.equal(evaluateArgv("mycommand", ["--parameter=evil"], loaded.guards, { cwd }).status, "denied");
+  assert.equal(evaluateArgv("mycommand", [], loaded.guards, { cwd }).status, "denied");
+});
+
+test("evaluateArgv: pinned executable check resolves through the real binary", () => {
+  const root = mkdtempSync(join(tmpdir(), "sub-sandbox-shim-unit-"));
+  const exe = join(root, "mycommand");
+  writeFileSync(exe, "#!/bin/sh\nexit 0\n");
+  const other = join(root, "other");
+  writeFileSync(other, "#!/bin/sh\nexit 0\n");
+  const guards = [compileExplicitGuard({ pattern: "mycommand * --parameter=value1", executable: exe })];
+  const allowed = evaluateArgv("mycommand", ["--parameter=value1"], guards, {
+    cwd: root,
+    resolveExecutable: () => ({ path: exe, exists: true }),
+  });
+  assert.equal(allowed.status, "allowed");
+  const mismatched = evaluateArgv("mycommand", ["--parameter=value1"], guards, {
+    cwd: root,
+    resolveExecutable: () => ({ path: other, exists: true }),
+  });
+  assert.equal(mismatched.status, "denied");
+  assert.ok(mismatched.reasons.some((r) => r.code === "executable_mismatch"));
+});
+
+test("materializeShims creates one executable alias per guarded command and a shared config", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "sub-sandbox-shim-unit-"));
+  const { loaded } = loadPermissions([
+    { action: "shell", resource: "mycommand * --parameter=value1", effect: "allow" },
+    { action: "shell", resource: "othercmd * --flag=x", effect: "allow" },
+  ], "shim-materialize");
+  const shims = materializeShims({ guards: loaded.guards, unmatched: loaded.unmatched, cwd });
+  try {
+    assert.deepEqual(shims.commandNames.sort(), ["mycommand", "othercmd"]);
+    assert.ok(existsSync(shims.configPath));
+    for (const name of shims.commandNames) {
+      const wrapper = join(shims.dir, name);
+      assert.ok(existsSync(wrapper), `wrapper for ${name}`);
+      assert.ok((statSync(wrapper).mode & 0o111) !== 0, "wrapper is executable");
+    }
+    assert.equal(prependShimToPath("/usr/bin:/bin", shims.dir), `${shims.dir}:/usr/bin:/bin`);
+    assert.equal(prependShimToPath(`${shims.dir}:/usr/bin`, shims.dir), `${shims.dir}:/usr/bin`, "no duplicate shim dir");
+  } finally {
+    shims.cleanup();
+    assert.equal(existsSync(shims.rootDir), false);
+  }
+});

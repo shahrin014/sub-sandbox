@@ -10,15 +10,23 @@
 //
 // One entrypoint supports both plugin APIs:
 //  - V2 (`setup`, OpenCode 2.x): permission.evaluate hook (deny cannot be
-//    approved past), tool.execute.before second layer, and the
+//    approved past), tool.execute.before second layer, shell.create.before
+//    (direct session-shell calls + PATH alias injection), and the
 //    sub_sandbox_* read-only tools via ctx.tool.transform.
 //  - V1 (`server`, OpenCode 1.x): tool.execute.before throws on violation;
-//    the same read-only tools are registered when the V1 tool helper is
-//    resolvable, otherwise the `sub-sandbox` CLI provides `why`/`export`.
+//    shell.env injects the PATH alias directory; the same read-only tools
+//    are registered when the V1 tool helper is resolvable, otherwise the
+//    `sub-sandbox` CLI provides `why`/`export`.
+//
+// Script-invoked commands are handled by PATH aliases (src/shims.js):
+// guarded commands are wrapped by a checker that evaluates the final
+// argv (why semantics) before exec'ing the intended binary. Shell script
+// contents are never read or evaluated.
 
 import { loadGuardConfig } from "./config.js";
 import { describeGuard, evaluateCommandString, formatWhy } from "./guard.js";
 import { exportNonoProfile } from "./nono.js";
+import { materializeShims, prependShimToPath } from "./shims.js";
 
 const PLUGIN_ID = "sub-sandbox";
 
@@ -74,6 +82,7 @@ function guardsContent(state) {
     errors: state.errors,
     warnings: state.warnings,
     sources: state.sources,
+    shims: state.shims ? { dir: state.shims.dir, commands: state.shims.commandNames } : null,
     guards: state.guards.map((g) => describeGuard(g)),
   }, null, 2);
 }
@@ -88,6 +97,7 @@ const GUARDS_DESCRIPTION =
 async function setupV2(ctx) {
   const cwd = ctx.location?.directory || process.cwd();
   const state = buildState(ctx.options ?? {}, cwd);
+  state.shims = materializeShims({ guards: state.guards, unmatched: state.unmatched, cwd });
   const evaluate = makeEvaluator(state);
 
   try {
@@ -123,8 +133,14 @@ async function setupV2(ctx) {
   // Third layer: shell creation. Direct session-shell calls
   // (POST /api/session/{id}/shell) bypass permission and tool hooks on V2
   // but still pass through shell creation, so a throw here blocks them.
+  // The same hook prepends the alias/shim directory to PATH so guarded
+  // commands called from inside shell scripts hit the guard wrapper.
   try {
     await ctx.shell.hook("create.before", (event) => {
+      if (event && state.shims.dir) {
+        if (!event.env || typeof event.env !== "object") event.env = {};
+        event.env.PATH = prependShimToPath(event.env.PATH ?? process.env.PATH ?? "", state.shims.dir);
+      }
       const cmd = event?.command;
       if (typeof cmd !== "string" || !cmd) return;
       const verdict = evaluate(cmd);
@@ -173,12 +189,15 @@ async function setupV2(ctx) {
   } catch (e) {
     console.error(`[sub-sandbox] could not register tools: ${e.message}`);
   }
+
+  return () => state.shims.cleanup();
 }
 
 async function serverV1(input, options) {
   const cwd = input?.directory || input?.workdir || process.cwd();
   const opts = options && typeof options === "object" ? options : {};
   const state = buildState(opts, cwd);
+  state.shims = materializeShims({ guards: state.guards, unmatched: state.unmatched, cwd });
   const evaluate = makeEvaluator(state);
 
   const hooks = {
@@ -189,6 +208,16 @@ async function serverV1(input, options) {
       if (typeof cmd !== "string") return;
       const verdict = evaluate(cmd);
       if (verdict.status === "denied") throw new Error(verdictMessage(verdict));
+    },
+    // PATH alias injection so commands invoked inside shell scripts hit the
+    // guard wrapper instead of the raw binary.
+    "shell.env": (input, output) => {
+      if (!output) return;
+      if (!output.env || typeof output.env !== "object") output.env = {};
+      output.env.PATH = prependShimToPath(output.env.PATH ?? process.env.PATH ?? "", state.shims.dir);
+    },
+    dispose: async () => {
+      state.shims.cleanup();
     },
   };
 

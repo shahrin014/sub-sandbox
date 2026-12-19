@@ -692,6 +692,69 @@ export function formatWhy(input, verdict, opts = {}) {
 }
 
 // Convenience used by hooks/tools: true when this verdict must block.
+// Evaluate an already-split argv (command name + args) against the guards.
+// Used by the PATH alias/shim wrappers, which receive final argv tokens
+// from the shell (no shell parsing and no script-content evaluation).
+// Decision order matches evaluateCommandString: deny guards first, then
+// allow guards, then the policy default (unmatched).
+// opts: { unmatched, cwd, env, resolveExecutable? }
+export function evaluateArgv(command, args, guards, opts = {}) {
+  const processEnv = opts.env ?? process.env;
+  const cwd = opts.cwd ?? process.cwd();
+  const byBase = guardsByBase(guards);
+  const commandName = String(command);
+  const base = basenameOf(normalizeCommandPath(commandName, processEnv));
+  const all = byBase.get(base) ?? [];
+  const denyGuards = all.filter((g) => g.effect === "deny");
+  const candidates = all.filter((g) => g.effect !== "deny");
+  const argvTokens = [
+    { value: commandName, dynamic: false, subs: [] },
+    ...args.map((a) => ({ value: String(a), dynamic: false, subs: [] })),
+  ];
+  const values = argvTokens.map(tokenText);
+  const argValues = values.slice(1);
+
+  for (const dg of denyGuards) {
+    if (matchSegments(dg.segments, argValues)) {
+      return {
+        status: "denied",
+        reasons: [{ code: "denied_by_guard", message: `matches deny guard "${dg.sourcePattern ?? dg.command}"` }],
+        argv: values,
+        guard: dg,
+      };
+    }
+  }
+  if (!candidates.length) {
+    if (opts.unmatched === "deny") {
+      return {
+        status: "denied",
+        reasons: [{ code: "no_matching_guard", message: `no guard allows "${commandName}" (unmatched: deny)` }],
+        argv: values,
+      };
+    }
+    return { status: "unguarded", reasons: [], argv: values };
+  }
+  const ctx = {
+    envAssigns: [],
+    spoofedName: undefined,
+    resolveExecutable: opts.resolveExecutable ?? ((a0) => resolveExecutablePath(a0, cwd, processEnv)),
+  };
+  let best = null;
+  for (const guard of candidates) {
+    const failures = evaluateAgainstGuard(guard, argvTokens, ctx);
+    if (failures.length === 0) {
+      return {
+        status: "allowed",
+        reasons: [{ code: "guard_match", message: `matches guard "${guard.sourcePattern ?? guard.command}"` }],
+        argv: values,
+        guard,
+      };
+    }
+    if (!best || failures.length < best.failures.length) best = { guard, failures };
+  }
+  return { status: "denied", reasons: best.failures, argv: values, guard: best.guard };
+}
+
 export function isBlockingVerdict(verdict, state) {
   if (state?.broken) return true;
   return verdict.status === "denied";

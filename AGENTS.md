@@ -36,9 +36,16 @@ dependencies; plain JS ESM; Node ≥ 18 for tests/CLI.
   which bypass the other two on v2). Keep all three.
 - v1 enforcement: `server(input, options)` returning
   `tool.execute.before` only (full args are available there; there is
-  no permission-evaluate equivalent). Custom tools on v1 are
-  best-effort via a dynamic, guarded import of `@opencode-ai/plugin` —
-  never make enforcement depend on it.
+  no permission-evaluate equivalent), plus `shell.env` for PATH alias
+  injection. Custom tools on v1 are best-effort via a dynamic, guarded
+  import of `@opencode-ai/plugin` — never make enforcement depend on it.
+- Standard shell-script guard is the PATH alias/shim mechanism
+  (`src/shims.js`, `bin/shim.js`): prepend the shim dir to PATH via shell
+  hooks (v2 `shell.create.before` / v1 `shell.env`), wrappers check the
+  final argv (`evaluateArgv`, same why engine) before exec'ing the
+  intended binary. Never inspect/parse/read shell script contents — the
+  alias intercepts at call time. Keep `evaluateArgv` in sync with
+  `evaluateCommandString` deny/allow semantics.
 - Keep `main` and `exports["."]` in package.json pointing at
   `src/index.js` (v1 package loading uses `main`).
 - Command-rewriting plugins (e.g. RTK, which rewrites to bare

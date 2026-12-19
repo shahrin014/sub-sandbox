@@ -79,6 +79,58 @@ test("shell.create.before throws on violation (covers direct session-shell calls
   handlers.shellCreate({});
 });
 
+test("PATH alias injection: v2 shell hook and v1 shell.env prepend the shim directory", async () => {
+  const v2 = fakeCtx();
+  const cleanupV2 = await plugin.setup(v2.ctx);
+  const ev = { command: "echo plain", env: { PATH: "/usr/bin:/bin" } };
+  v2.handlers.shellCreate(ev);
+  const listed = JSON.parse((await v2.handlers.tools.get("sub_sandbox_guards").execute({})).content);
+  assert.ok(listed.shims?.dir, "shim directory materialized for guarded commands");
+  assert.equal(ev.env.PATH, `${listed.shims.dir}:/usr/bin:/bin`);
+  v2.handlers.shellCreate(ev);
+  assert.equal(ev.env.PATH, `${listed.shims.dir}:/usr/bin:/bin`, "shim dir is not duplicated");
+  await cleanupV2();
+
+  const hooks = await plugin.server(
+    { directory: "/tmp" },
+    { guards: ["mycommand * --parameter=value1"], fromPermissions: false },
+  );
+  const out = { env: { PATH: "/usr/bin" } };
+  hooks["shell.env"]({}, out);
+  assert.ok(out.env.PATH.startsWith("/tmp/sub-sandbox-shims-") || out.env.PATH.includes("/sub-sandbox-shims-"));
+  assert.ok(out.env.PATH.endsWith(":/usr/bin"));
+  await hooks.dispose();
+});
+
+test("shell scripts are not evaluated: bash script.sh passes hooks; the alias PATH is injected instead", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-noscript-"));
+  try {
+    const script = join(dir, "evil.sh");
+    writeFileSync(script, "#!/bin/sh\nmycommand --parameter=evil\n");
+    const { ctx, handlers } = fakeCtx({
+      location: { directory: dir },
+      options: { guards: ["mycommand * --parameter=value1"], fromPermissions: false },
+    });
+    const cleanup = await plugin.setup(ctx);
+    // The permission layer only sees "bash <script>" — script contents must not be inspected.
+    const ev = { action: "shell", resources: [`bash ${script}`], effect: "ask" };
+    await handlers.permission(ev);
+    assert.equal(ev.effect, "ask", "script invocation itself is not a guarded command");
+    // Shell creation succeeds and injects the alias directory into PATH.
+    const shellEvent = { command: `bash ${script}`, env: { PATH: "/usr/bin:/bin" } };
+    handlers.shellCreate(shellEvent);
+    const listed = JSON.parse((await handlers.tools.get("sub_sandbox_guards").execute({})).content);
+    assert.equal(shellEvent.env.PATH, `${listed.shims.dir}:/usr/bin:/bin`);
+    assert.equal(handlers.tools.get("sub_sandbox_why") ? "ok" : "missing", "ok");
+    await cleanup();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("sub_sandbox_why reports denied without executing", async () => {
   const { ctx, handlers } = fakeCtx();
   await plugin.setup(ctx);

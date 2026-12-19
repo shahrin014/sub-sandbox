@@ -46,6 +46,22 @@ sub-sandbox passes through and exports alongside the command guards.
    Optional executable pinning (`executable` path and `sha256`) defeats
    PATH or symlink substitution of the guarded binary itself.
 
+   **Standard alias mechanism for shell scripts.** Guarded commands are
+   also *replaced by an alias*: the plugin materializes a shim directory
+   with one executable wrapper per guarded command and prepends it to
+   `PATH` through the shell hooks (v2 `shell.create.before`, v1
+   `shell.env`). When any process — including a command invoked from
+   inside an arbitrary shell script — resolves the command through PATH,
+   the wrapper checks the final argv with the same `why` guard engine and
+   only then invokes the intended binary (exit 126 when denied). Shell
+   script contents are never read, parsed, or evaluated; the alias does
+   the check at call time. Direct command lines still get the parser
+   checks above as a second layer.
+
+   The alias runner is `bin/shim.js`, stored with the compiled guard
+   config in a private temp directory and invoked by the wrapper with the
+   runtime's absolute path.
+
 3. **`why` check.** `sub_sandbox_why` tool inside OpenCode, or the CLI:
 
    ```console
@@ -281,9 +297,13 @@ current directory.
 - Removing or disabling the plugin removes the guard. Treat plugin/config
   changes like policy changes.
 - Commands the plugin does not guard are out of scope under the default
-  `unmatched: "allow"` mode. Interpreter script *files* (`python3 s.py`)
-  are not inspected; inline code payloads (`-c`/`-e`) that mention a
-  guarded command are denied as unverifiable.
+  `unmatched: "allow"` mode. Guarded commands called from inside shell
+  scripts are covered by the PATH alias; script files are not inspected.
+  Alias coverage requires resolving the command through the PATH injected
+  by the shell hook: a script that bypasses PATH (absolute path, or
+  overriding `PATH`/using `env -i`) is not intercepted by the alias.
+  Inline code payloads (`-c`/`-e`) that mention a guarded command are
+  denied as unverifiable.
 - The shell parser covers POSIX-style `sh`/`bash`/`zsh` command lines
   (quotes, substitutions, heredocs, wrappers, control-flow keywords). It is
   conservative — unreachable branches are checked too — but exotic syntax
@@ -328,9 +348,12 @@ Layout:
 - `src/config.js` — loading guards from options, profiles, and OpenCode permissions
 - `src/jsonc.js` — JSONC parser for `opencode.json(c)` / profiles
 - `src/index.js` — the OpenCode plugin (V2 `setup` + V1 `server` hooks/tools)
+- `src/shims.js` — PATH alias/shim directory generation (standard shell-script guard)
+- `bin/shim.js` — the alias runner: checks guards, then invokes the intended binary
 - `bin/sub-sandbox.js` — the `why`/`export`/`guards` CLI
 - `test/unit/` — core guard/shell/nono/config tests
-- `test/integration/` — plugin-host, CLI, and gated real-binary tests
+- `test/integration/` — plugin-host, alias/shim script execution, CLI, and
+  gated real-binary tests
 - `examples/profile.json` — example nono-shaped profile with guards
 
 Status: v0.1.0 — CLI-command guards only, per the first specification.
