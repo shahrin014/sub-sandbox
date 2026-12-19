@@ -1,0 +1,42 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Unit tests
+        run: npm test
+
+      # GitHub-hosted runners permit spawning subprocesses/servers, so the
+      # integration suite runs here; the binary-gated suites skip cleanly
+      # when NONO_BIN / OPENCODE_BIN are unset (see AGENTS.md).
+      - name: Integration tests
+        run: npm run test:integration
+
+      - name: Relative links resolve
+        run: |
+          python3 - <<'PY'
+          import re, os, glob
+          bad = []
+          for f in glob.glob('**/*.md', recursive=True):
+              for m in re.finditer(r'\]\(([^)\s]+)\)', open(f, encoding='utf-8').read()):
+                  p = m.group(1).split('#')[0]
+                  if p and '://' not in p and not p.startswith('mailto:'):
+                      if not os.path.exists(os.path.normpath(os.path.join(os.path.dirname(f), p))):
+                          bad.append((f, p))
+          print(len(bad), 'broken relative links', bad[:10])
+          raise SystemExit(1 if bad else 0)
+          PY

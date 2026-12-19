@@ -1,0 +1,69 @@
+name: release
+
+on:
+  # Cut a release automatically whenever user-facing changes land on main.
+  push:
+    branches: [main]
+  # Force a release from the Actions UI, overriding conventional-commit detection.
+  workflow_dispatch:
+    inputs:
+      level:
+        description: Bump level (auto resolves from conventional commits)
+        type: choice
+        required: true
+        default: auto
+        options:
+          - auto
+          - major
+          - minor
+          - patch
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Compute next version
+        id: next
+        run: node scripts/next-version.mjs
+        env:
+          INPUT_LEVEL: ${{ inputs.level || 'auto' }}
+          INPUT_FORCE: true
+
+      - name: Commit bump, tag, and push
+        id: tag
+        if: steps.next.outputs.skip != 'true'
+        run: |
+          V="v${{ steps.next.outputs.new_version }}"
+          git config user.name "shahrin014"
+          git config user.email "shahrin14@gmail.com"
+          git add package.json
+          git commit -m "release: $V"
+          git tag "$V"
+          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main --tags
+          echo "tag=$V" >> "$GITHUB_OUTPUT"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create GitHub release
+        if: steps.tag.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.tag.outputs.tag }}" \
+            --generate-notes \
+            --repo "${{ github.repository }}"

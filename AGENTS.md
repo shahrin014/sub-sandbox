@@ -48,6 +48,10 @@ dependencies; plain JS ESM; Node ≥ 18 for tests/CLI.
 
 ## Conventions
 
+- Use conventional-commit subjects (`feat:`, `fix:`, `feat(scope):`,
+  …): the release workflow bumps the version and cuts a GitHub release
+  on merge to main based on them (see `scripts/next-version.mjs`).
+  `docs:`/`ci:`/`chore:` subjects cut no release.
 - Fail closed: misconfiguration denies shell commands rather than
   running unguarded; parse failures mentioning a guarded command deny.
 - Non-goals stay non-goals: no tests/docs beyond what the task asks,
