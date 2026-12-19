@@ -173,6 +173,21 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
       assert.equal(session.status, 200, session.text);
       assert.ok(session.json?.data?.id, session.text);
 
+      let pluginState = null;
+      const pluginDeadline = Date.now() + 15_000;
+      while (Date.now() < pluginDeadline) {
+        const list = await fetchJson(`${base}/api/plugin`);
+        assert.equal(list.status, 200, list.text);
+        const plugins = list.json?.data ?? [];
+        pluginState = plugins.find((plugin) => plugin.id === "sub-sandbox") ?? null;
+        if (pluginState?.state?.status === "failed") {
+          assert.fail(`sub-sandbox plugin failed to load: ${pluginState.state.error}`);
+        }
+        if (pluginState?.state?.status === "active") break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.equal(pluginState?.state?.status, "active", `sub-sandbox plugin did not activate\n${serverLog.slice(-4000)}`);
+
       runShell = async (command) => {
         const created = await fetchJson(`${base}/api/shell`, {
           method: "POST",
@@ -221,7 +236,10 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
     }
 
     const evil = await runShell("mycommand --parameter=evil");
-    assert.ok(evil.status >= 400 || /sub-sandbox/.test(evil.text), `expected guard denial, got ${evil.status}: ${evil.text}`);
+    assert.ok(
+      evil.status >= 400 || /\[sub-sandbox\] denied/.test(evil.text),
+      `expected guard denial, got ${evil.status}: ${evil.text}\n${serverLog.slice(-4000)}`,
+    );
     assert.doesNotMatch(evil.output, /ran:/, "stub binary must not have run");
     assert.equal(existsSync(marker), false, "stub marker must not exist after denied command");
 
