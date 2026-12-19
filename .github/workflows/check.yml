@@ -33,8 +33,14 @@ jobs:
 
       - name: Install OpenCode images for integration tests
         run: |
-          mkdir -p "$RUNNER_TEMP/opencode-images" "$RUNNER_TEMP/opencode-node" "$RUNNER_TEMP/opencode-config"
+          mkdir -p "$RUNNER_TEMP/opencode-images" "$RUNNER_TEMP/opencode-node" "$RUNNER_TEMP/opencode-config/node_modules"
           printf 'node_modules\npackage.json\npackage-lock.json\nbun.lock\n.gitignore\n' > "$RUNNER_TEMP/opencode-config/.gitignore"
+          cat > "$RUNNER_TEMP/opencode-config/package.json" <<'EOF'
+          {"dependencies":{"@opencode-ai/plugin":"1.19.6","@opencode/plugin":"2.6.5"}}
+          EOF
+          cat > "$RUNNER_TEMP/opencode-config/package-lock.json" <<'EOF'
+          {"packages":{"":{"dependencies":{"@opencode-ai/plugin":"1.19.6","@opencode/plugin":"2.6.5"}}}}
+          EOF
           node_version=v22.24.0
           curl -fsSL "https://nodejs.org/dist/$node_version/node-$node_version-linux-x64-musl.tar.xz" \
             | tar -xJ --strip-components=2 -C "$RUNNER_TEMP/opencode-node" "node-$node_version-linux-x64-musl/bin/node"
