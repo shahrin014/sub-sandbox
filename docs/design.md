@@ -10,7 +10,16 @@ A guard is a compiled allow or deny rule for one command. A guard declares order
 
 A verdict has one of three statuses. `allowed` means at least one guard matched and every check passed. `denied` means a guard check failed or the configuration is broken. `unguarded` means no guard covers the command and unmatched behavior allows it.
 
-Diagram colors follow one palette. Yellow marks configuration and inputs. Blue marks host and guard processing. Orange marks decision nodes. Green marks allowed execution. Red marks denied outcomes. Gray marks unguarded or out-of-coverage paths. Purple marks PATH alias components. Cyan marks nono and kernel policy.
+Legend:
+
+- Yellow: configuration and inputs.
+- Blue: host and guard processing.
+- Orange: decision nodes.
+- Green: allowed execution.
+- Red: denied outcomes.
+- Gray: unguarded or out-of-coverage paths.
+- Purple: PATH alias components.
+- Cyan: nono and kernel policy.
 
 ## System overview
 
