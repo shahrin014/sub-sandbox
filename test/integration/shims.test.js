@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { loadPermissions } from "../scenarios/helpers.js";
 import { materializeShims, prependShimToPath } from "../../src/shims.js";
 
@@ -154,5 +154,62 @@ test("alias also guards compound and nested script invocations; why reports deni
     assert.equal(existsSync(f.marker), false);
   } finally {
     f.cleanup();
+  }
+});
+
+test("shim runner handles unreadable config and pinned executables", () => {
+  const root = mkdtempSync(join(tmpdir(), "sub-sandbox-shim-direct-"));
+  const shimBin = resolve("bin/shim.js");
+  try {
+    const unreadable = spawnSync(process.execPath, [shimBin, join(root, "missing.json"), "mycommand"], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    assert.equal(unreadable.status, 126, unreadable.stderr);
+    assert.match(unreadable.stderr, /shim config unreadable/);
+
+    const stub = join(root, "mycommand");
+    writeFileSync(stub, "#!/bin/sh\nprintf 'pinned:%s\\n' \"$*\"\n");
+    chmodSync(stub, 0o755);
+    const config = (executable) => {
+      const path = join(root, `config-${executable ? "pinned" : "missing"}.json`);
+      writeFileSync(path, JSON.stringify({
+        shimDir: join(root, "shims"),
+        cwd: root,
+        unmatched: "allow",
+        guards: [{
+          command: "mycommand",
+          effect: "allow",
+          commandBase: "mycommand",
+          segments: [{ type: "any" }],
+          requiredFlags: [],
+          sourcePattern: "mycommand *",
+          source: null,
+          executable,
+          sha256: null,
+          denyTokens: [],
+          denyFlags: [],
+          denySequences: [],
+        }],
+        report: { enabled: false },
+      }));
+      return path;
+    };
+
+    const ok = spawnSync(process.execPath, [shimBin, config(stub), "mycommand", "--x"], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /pinned:--x/);
+
+    const missing = spawnSync(process.execPath, [shimBin, config(join(root, "absent-bin")), "mycommand", "--x"], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    assert.equal(missing.status, 126, missing.stderr);
+    assert.match(missing.stderr, /denied/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

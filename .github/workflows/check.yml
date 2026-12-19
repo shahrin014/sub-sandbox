@@ -24,7 +24,7 @@ jobs:
       - name: Unit tests
         run: npm test
 
-      - name: Unit coverage
+      - name: Coverage report
         if: always()
         run: npm run coverage
 

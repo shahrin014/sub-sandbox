@@ -113,3 +113,26 @@ test("cli why with a profile file", () => {
   const r = run(["why", `--profile=${profilePath}`, "--command=mycommand --parameter=evil"], dir);
   assert.equal(r.code, 1, r.out);
 });
+
+test("cli usage, help, config errors, and unknown subcommands use documented exit codes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-cli-usage-"));
+  const noArgs = run([], dir);
+  assert.equal(noArgs.code, 2);
+  assert.match(noArgs.out, /usage:/);
+
+  const help = run(["--help"], dir);
+  assert.equal(help.code, 0, help.out);
+  assert.match(help.out, /sub-sandbox why/);
+
+  const badConfig = run(["why", "--guard=*", "--command=echo"], dir);
+  assert.equal(badConfig.code, 2, badConfig.out);
+  assert.match(badConfig.out, /sub-sandbox:/);
+
+  const noCommand = run(["why", "--guard=mycommand * --x=1"], dir);
+  assert.equal(noCommand.code, 2, noCommand.out);
+  assert.match(noCommand.out, /usage:/);
+
+  const unknown = run(["bogus", "--guard=mycommand * --x=1"], dir);
+  assert.equal(unknown.code, 2, unknown.out);
+  assert.match(unknown.out, /unknown subcommand/);
+});

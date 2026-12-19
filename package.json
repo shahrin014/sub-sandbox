@@ -23,7 +23,7 @@
     "test": "node --test test/unit/*.test.js",
     "test:unit": "node --test test/unit/*.test.js",
     "test:integration": "node --test test/integration/*.test.js",
-    "coverage": "c8 --all --include='src/**/*.js' --include='bin/**/*.js' --reporter=text-summary --reporter=html node --test test/unit/*.test.js",
+    "coverage": "c8 --all --include='src/**/*.js' --include='bin/**/*.js' --check-coverage --lines 90 --statements 90 --functions 90 --reporter=text-summary --reporter=html node --test test/unit/*.test.js test/integration/*.test.js",
     "build:pages": "node scripts/build-pages.mjs"
   },
   "devDependencies": {

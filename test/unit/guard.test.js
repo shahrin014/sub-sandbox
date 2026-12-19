@@ -1,6 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compileExplicitGuard, compilePatternGuard, evaluateCommandString } from "../../src/guard.js";
+import {
+  buildGuard,
+  compileExplicitGuard,
+  compilePatternGuard,
+  evaluateCommandString,
+  formatWhy,
+  matcherToSegments,
+  resolveExecutablePath,
+  tokenizePattern,
+} from "../../src/guard.js";
 
 const guards = [compilePatternGuard("mycommand * --parameter=value1")];
 const ev = (s, opts) => evaluateCommandString(s, guards, opts);
@@ -171,4 +180,179 @@ test("pinned executable guard resolves the real binary", async () => {
   const v = evaluateCommandString(`${impostor} --parameter=value1`, g, {});
   assert.equal(v.status, "denied");
   assert.ok(v.reasons.some((r) => r.code === "executable_mismatch"));
+});
+
+test("pattern tokenization handles quotes, escapes, and unterminated quotes", () => {
+  assert.deepEqual(tokenizePattern(`a 'b c' "d\\"e" f\\ g`), [
+    { text: "a", quoted: false },
+    { text: "b c", quoted: true },
+    { text: 'd"e', quoted: true },
+    { text: "f g", quoted: true },
+  ]);
+  assert.deepEqual(tokenizePattern(" \t\n"), []);
+  assert.throws(() => tokenizePattern("cmd 'open"), /unterminated single quote/);
+  assert.throws(() => tokenizePattern('cmd "open'), /unterminated double quote/);
+});
+
+test("pattern compilation accepts duplicate equal flags and repeatable flags", () => {
+  const duplicate = compilePatternGuard("mycommand --mode=a --mode=a");
+  assert.equal(duplicate.requiredFlags.length, 1);
+  const direct = buildGuard({
+    command: "mycommand",
+    segments: [{ type: "token", raw: "--tag=x", glob: false }],
+    repeatableFlags: ["--tag"],
+  });
+  assert.equal(direct.requiredFlags[0].repeatable, true);
+});
+
+test("compile errors reject invalid explicit guards and matchers", () => {
+  assert.throws(() => compileExplicitGuard(null), /string or object/);
+  assert.throws(() => compileExplicitGuard({}), /requires a pattern or an argv matcher/);
+  assert.throws(() => compileExplicitGuard({ pattern: "mycommand *", command: "other" }), /does not match/);
+
+  const slash = compileExplicitGuard({ pattern: "mycommand *", command: "/usr/bin/mycommand" });
+  assert.equal(slash.command, "/usr/bin/mycommand");
+  assert.equal(slash.commandBase, "mycommand");
+
+  assert.throws(() => compileExplicitGuard({ argv: { exact: ["x"] } }), /requires a command/);
+  const argvGuard = compileExplicitGuard({ argv: { prefix: ["--x"] }, command: "mycommand" });
+  assert.equal(argvGuard.commandBase, "mycommand");
+  assert.throws(() => compileExplicitGuard({ pattern: "mycommand *", executable: "relative/bin" }), /absolute path/);
+  assert.throws(() => compileExplicitGuard({ pattern: "mycommand *", sha256: "abc" }), /64 hex/);
+
+  const hashed = compileExplicitGuard({ pattern: "mycommand *", sha256: "A".repeat(64), repeatableFlags: ["--tag"] });
+  assert.equal(hashed.sha256, "a".repeat(64));
+  assert.throws(() => matcherToSegments({ weird: true }), /unsupported argv matcher/);
+  assert.deepEqual(matcherToSegments({ contains: [] }), [{ type: "any" }]);
+});
+
+test("boolean required flags reject values", () => {
+  const g = [compilePatternGuard("mycommand --verbose *")];
+  assert.equal(evaluateCommandString("mycommand --verbose", g, {}).status, "allowed");
+  const bad = evaluateCommandString("mycommand --verbose=1", g, {});
+  assert.equal(bad.status, "denied");
+  assert.ok(bad.reasons.some((r) => r.code === "conflicting_flag_value"));
+});
+
+test("resolveExecutablePath reports missing binaries", () => {
+  assert.deepEqual(
+    resolveExecutablePath("definitely-not-a-real-command-xyz", process.cwd(), { PATH: "" }),
+    { path: null, exists: false },
+  );
+});
+
+test("exec -a spoof is denied when it names a different binary", () => {
+  const g = [compilePatternGuard("evil *")];
+  const r = evaluateCommandString("exec -a mycommand /tmp/evil x", g, {});
+  assert.equal(r.status, "denied");
+  assert.ok(r.reasons.some((x) => x.code === "argv0_spoof"));
+});
+
+test("pinned executable sha256 checks match, mismatch, and unreadable targets", async () => {
+  const { mkdtempSync, writeFileSync, chmodSync, mkdirSync } = await import("node:fs");
+  const { createHash } = await import("node:crypto");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-sha-"));
+  const exe = join(dir, "mycommand");
+  const body = "#!/bin/sh\nexit 0\n";
+  writeFileSync(exe, body);
+  chmodSync(exe, 0o755);
+  const digest = createHash("sha256").update(body).digest("hex");
+
+  const good = [compileExplicitGuard({ pattern: "mycommand *", executable: exe, sha256: digest })];
+  assert.equal(evaluateCommandString(`${exe} --x`, good, {}).status, "allowed");
+
+  const bad = [compileExplicitGuard({ pattern: "mycommand *", executable: exe, sha256: "0".repeat(64) })];
+  const mismatch = evaluateCommandString(`${exe} --x`, bad, {});
+  assert.equal(mismatch.status, "denied");
+  assert.ok(mismatch.reasons.some((r) => r.code === "executable_sha256_mismatch"));
+
+  const dirExe = join(dir, "dirbin");
+  mkdirSync(dirExe);
+  const unreadable = [compileExplicitGuard({ pattern: "dirbin *", executable: dirExe, sha256: digest })];
+  const failed = evaluateCommandString(`${dirExe} --x`, unreadable, {});
+  assert.equal(failed.status, "denied");
+  assert.ok(failed.reasons.some((r) => r.code === "executable_sha256_mismatch" && /could not hash/.test(r.message)));
+});
+
+test("dynamic command names fail closed when guarded commands are referenced", () => {
+  const g = [compilePatternGuard("mycommand * --parameter=value1")];
+  const mentioned = evaluateCommandString("$CMD mycommand", g, {});
+  assert.equal(mentioned.status, "denied");
+  assert.ok(mentioned.reasons.some((r) => r.code === "unverifiable_argv0"));
+
+  const dynamicBase = [compilePatternGuard("$CMD *")];
+  const dynamicGuarded = evaluateCommandString("$CMD --parameter=value1", dynamicBase, {});
+  assert.equal(dynamicGuarded.status, "denied");
+  assert.ok(dynamicGuarded.reasons.some((r) => r.code === "unverifiable_argv0"));
+});
+
+test("unparseable shell input and unparseable substitution assignments fail closed", () => {
+  const g = [compilePatternGuard("mycommand * --parameter=value1")];
+  const guarded = evaluateCommandString("mycommand 'unterminated", g, {});
+  assert.equal(guarded.status, "denied");
+  assert.ok(guarded.reasons.some((r) => r.code === "unparseable"));
+
+  const ignored = evaluateCommandString("echo 'unterminated", g, {});
+  assert.equal(ignored.status, "unguarded");
+  assert.ok(ignored.reasons.some((r) => r.code === "unparseable_ignored"));
+
+  const sub = evaluateCommandString("echo $(echo ${BAD)", g, {});
+  assert.equal(sub.status, "denied");
+  assert.ok(sub.reasons.some((r) => r.code === "unparseable_substitution"));
+
+  const empty = evaluateCommandString("bash -c", g, {});
+  assert.equal(empty.status, "denied");
+  assert.ok(empty.reasons.some((r) => r.code === "opaque_payload"));
+
+  const deep = evaluateCommandString(`${"eval ".repeat(14)}mycommand --parameter=value1`, g, {});
+  assert.equal(deep.status, "denied");
+  assert.ok(deep.reasons.some((r) => r.code === "recursion_limit"));
+});
+
+test("ssh dynamic payloads are evaluated or passed through by guarded-word mention", () => {
+  const g = [compilePatternGuard("mycommand * --parameter=value1")];
+  const denied = evaluateCommandString('ssh host "$CMD mycommand --parameter=value1"', g, {});
+  assert.equal(denied.status, "denied");
+  assert.ok(denied.reasons.some((r) => r.code === "opaque_dynamic_payload"));
+
+  const unguarded = evaluateCommandString('ssh host "$REMOTE_CMD"', g, {});
+  assert.equal(unguarded.status, "unguarded");
+});
+
+test("sourced files are verified when literal and fail closed otherwise", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-source-"));
+  const g = [compilePatternGuard("mycommand * --parameter=value1")];
+
+  const badFile = join(dir, "mycommand-bad.sh");
+  writeFileSync(badFile, "mycommand --parameter=evil\n");
+  const denied = evaluateCommandString(`source ${badFile}`, g, { cwd: dir });
+  assert.equal(denied.status, "denied");
+
+  const safeFile = join(dir, "mycommand-safe.sh");
+  writeFileSync(safeFile, "echo hello\n");
+  const safe = evaluateCommandString(`source ${safeFile}`, g, { cwd: dir });
+  assert.equal(safe.status, "unguarded");
+
+  const missing = evaluateCommandString(`source ${join(dir, "mycommand-missing.sh")}`, g, { cwd: dir });
+  assert.equal(missing.status, "denied");
+  assert.ok(missing.reasons.some((r) => r.code === "opaque_source"));
+
+  const dynamic = evaluateCommandString("source $FILE", g, { cwd: dir });
+  assert.equal(dynamic.status, "denied");
+  assert.ok(dynamic.reasons.some((r) => r.code === "opaque_source"));
+});
+
+test("formatWhy renders unguarded text and JSON", () => {
+  const v = evaluateCommandString("ls", [], {});
+  const text = formatWhy("ls", v);
+  assert.match(text, /ALLOWED \(unguarded\)/);
+  assert.match(text, /no guard covers this command/);
+  const json = JSON.parse(formatWhy("ls", v, { json: true }));
+  assert.equal(json.status, "allowed");
+  assert.equal(json.guarded, false);
 });
