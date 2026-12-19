@@ -23,7 +23,7 @@ function readJsoncFile(path) {
   return parseJsonc(readFileSync(path, "utf8"), path);
 }
 
-export function globalOpencodeConfigDir(env = process.env) {
+function globalOpencodeConfigDir(env = process.env) {
   const base = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
   return join(base, "opencode");
 }
@@ -31,7 +31,7 @@ export function globalOpencodeConfigDir(env = process.env) {
 // Candidate opencode config files in load order (lowest precedence first):
 // global config, then each ancestor directory of cwd from the filesystem
 // root down, direct file before .opencode/ file within a directory.
-export function opencodeConfigCandidates(cwd, env = process.env) {
+function opencodeConfigCandidates(cwd, env = process.env) {
   const dirs = [];
   const root = parsePath(cwd).root;
   const parts = resolve(cwd).slice(root.length).split("/").filter(Boolean);
@@ -80,7 +80,7 @@ function collectPermissionRules(config) {
 
 // Effective shell rules by identical-resource last-match-wins, mirroring
 // OpenCode's ordering for identical patterns.
-export function effectiveShellRules(configsInOrder) {
+function effectiveShellRules(configsInOrder) {
   const lastEffect = new Map();
   const order = [];
   for (const cfg of configsInOrder) {
@@ -93,10 +93,6 @@ export function effectiveShellRules(configsInOrder) {
     allow: order.filter((r) => lastEffect.get(r) === "allow"),
     deny: order.filter((r) => lastEffect.get(r) === "deny"),
   };
-}
-
-export function effectiveAllowResources(configsInOrder) {
-  return effectiveShellRules(configsInOrder).allow;
 }
 
 function loadFromPermissions(cwd, env, warnings) {

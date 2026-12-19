@@ -38,7 +38,7 @@ function isAllLiteral(segments) {
 
 // Choose the nono argv matcher for one guard.
 // Returns {argv, notes}
-export function guardToMatcher(guard) {
+function guardToMatcher(guard) {
   const notes = [];
   const segs = guard.segments;
   const hasAny = segs.some((s) => s.type === "any");
@@ -268,7 +268,6 @@ export function profileToGuards(profile, source) {
       }
       try {
         const segments = matcherToSegments(rule.argv);
-        const toks = segments.filter((s) => s.type === "token").map((s) => s.raw);
         const patternText = [name, ...quoteTokensForPattern(segments)].join(" ");
         const g = buildGuard({ command: name, segments, sourcePattern: patternText, source, executable, sha256 });
         cmdGuards.push(g);

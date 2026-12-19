@@ -221,14 +221,14 @@ export function parseShell(input, env = process.env) {
         let end = cap.end;
         if (s[end] === ")") end++;
         cur.dynamic = true;
-        cur.value += " ";
+        cur.value += "\x00";
         return end;
       }
       const cap = captureBalanced(s, i + 1);
       addSubstitution(cap.inner, "command-substitution");
       cur.dynamic = true;
       cur.subs.push(cap.inner);
-      cur.value += " ";
+      cur.value += "\x00";
       return cap.end;
     }
     if (n1 === "{") {
@@ -311,7 +311,7 @@ export function parseShell(input, env = process.env) {
         else if (d === "`") {
           const cap = captureBacktick(s, i);
           addSubstitution(cap.inner, "command-substitution");
-          cur.dynamic = true; cur.subs.push(cap.inner); cur.value += " ";
+          cur.dynamic = true; cur.subs.push(cap.inner); cur.value += "\x00";
           i = cap.end;
         } else { cur.value += d; i++; }
       }
@@ -323,7 +323,7 @@ export function parseShell(input, env = process.env) {
       startToken(); cur.started = true;
       const cap = captureBacktick(s, i);
       addSubstitution(cap.inner, "command-substitution");
-      cur.dynamic = true; cur.subs.push(cap.inner); cur.value += " ";
+      cur.dynamic = true; cur.subs.push(cap.inner); cur.value += "\x00";
       i = cap.end;
       continue;
     }
@@ -368,7 +368,7 @@ export function parseShell(input, env = process.env) {
         startToken(); cur.started = true;
         const cap = captureBalanced(s, i + 1);
         addSubstitution(cap.inner, "process-substitution");
-        cur.dynamic = true; cur.subs.push(cap.inner); cur.value += " ";
+        cur.dynamic = true; cur.subs.push(cap.inner); cur.value += "\x00";
         i = cap.end;
         continue;
       }
@@ -401,13 +401,13 @@ export function parseShell(input, env = process.env) {
 
 const ASSIGNMENT_RE = /^([A-Za-z_][A-Za-z0-9_]*)=/;
 
-export function isAssignmentToken(tok) {
+function isAssignmentToken(tok) {
   const m = ASSIGNMENT_RE.exec(tokenText(tok));
   return m ? { name: m[1], valueText: tokenText(tok).slice(m[0].length) } : null;
 }
 
 // Strip leading shell keywords and {} grouping tokens.
-export function stripKeywords(tokens) {
+function stripKeywords(tokens) {
   let i = 0;
   while (i < tokens.length) {
     const v = tokenText(tokens[i]);
@@ -428,7 +428,7 @@ const VALUE_FLAGS = {
 
 // Remove one leading wrapper from tokens. Returns
 // {tokens, via, envAssigns, spoofedName?} or null when argv0 is no wrapper.
-export function unwrapOnce(tokens) {
+function unwrapOnce(tokens) {
   if (!tokens.length) return null;
   const base = basenameOf(tokenText(tokens[0]));
   const val = (idx) => (idx < tokens.length ? tokenText(tokens[idx]) : null);

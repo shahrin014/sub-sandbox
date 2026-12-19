@@ -47,6 +47,12 @@ function buildState(options, cwd) {
   return { ...loaded, broken, cwd };
 }
 
+function createRuntime(options, cwd) {
+  const state = buildState(options, cwd);
+  state.shims = materializeShims({ guards: state.guards, unmatched: state.unmatched, cwd });
+  return { state, evaluate: makeEvaluator(state) };
+}
+
 function makeEvaluator(state) {
   return (input) => {
     if (state.broken) {
@@ -60,7 +66,17 @@ function makeEvaluator(state) {
   };
 }
 
-function whyContent(state, evaluate, command, json) {
+function injectShimPath(container, shimDir) {
+  if (!container) return;
+  if (!container.env || typeof container.env !== "object") container.env = {};
+  container.env.PATH = prependShimToPath(container.env.PATH ?? process.env.PATH ?? "", shimDir);
+}
+
+function throwIfDenied(verdict) {
+  if (verdict.status === "denied") throw new Error(verdictMessage(verdict));
+}
+
+function whyContent(evaluate, command, json) {
   return formatWhy(String(command), evaluate(String(command)), { json: json === true });
 }
 
@@ -96,9 +112,7 @@ const GUARDS_DESCRIPTION =
 
 async function setupV2(ctx) {
   const cwd = ctx.location?.directory || process.cwd();
-  const state = buildState(ctx.options ?? {}, cwd);
-  state.shims = materializeShims({ guards: state.guards, unmatched: state.unmatched, cwd });
-  const evaluate = makeEvaluator(state);
+  const { state, evaluate } = createRuntime(ctx.options ?? {}, cwd);
 
   try {
     await ctx.permission.hook("evaluate", (event) => {
@@ -123,8 +137,7 @@ async function setupV2(ctx) {
       const input = event.input && typeof event.input === "object" ? event.input : {};
       const cmd = input.command ?? input.cmd;
       if (typeof cmd !== "string") return;
-      const verdict = evaluate(cmd);
-      if (verdict.status === "denied") throw new Error(verdictMessage(verdict));
+      throwIfDenied(evaluate(cmd));
     });
   } catch (e) {
     console.error(`[sub-sandbox] could not register tool hook: ${e.message}`);
@@ -137,14 +150,10 @@ async function setupV2(ctx) {
   // commands called from inside shell scripts hit the guard wrapper.
   try {
     await ctx.shell.hook("create.before", (event) => {
-      if (event && state.shims.dir) {
-        if (!event.env || typeof event.env !== "object") event.env = {};
-        event.env.PATH = prependShimToPath(event.env.PATH ?? process.env.PATH ?? "", state.shims.dir);
-      }
+      if (event && state.shims.dir) injectShimPath(event, state.shims.dir);
       const cmd = event?.command;
       if (typeof cmd !== "string" || !cmd) return;
-      const verdict = evaluate(cmd);
-      if (verdict.status === "denied") throw new Error(verdictMessage(verdict));
+      throwIfDenied(evaluate(cmd));
     });
   } catch (e) {
     console.error(`[sub-sandbox] could not register shell hook: ${e.message}`);
@@ -164,7 +173,7 @@ async function setupV2(ctx) {
           required: ["command"],
           additionalProperties: false,
         },
-        execute: async (input) => ({ content: whyContent(state, evaluate, input.command, input.json) }),
+        execute: async (input) => ({ content: whyContent(evaluate, input.command, input.json) }),
       });
       editor.add({
         name: "sub_sandbox_export_nono",
@@ -196,9 +205,7 @@ async function setupV2(ctx) {
 async function serverV1(input, options) {
   const cwd = input?.directory || input?.workdir || process.cwd();
   const opts = options && typeof options === "object" ? options : {};
-  const state = buildState(opts, cwd);
-  state.shims = materializeShims({ guards: state.guards, unmatched: state.unmatched, cwd });
-  const evaluate = makeEvaluator(state);
+  const { state, evaluate } = createRuntime(opts, cwd);
 
   const hooks = {
     "tool.execute.before": async (toolInput, output) => {
@@ -206,15 +213,12 @@ async function serverV1(input, options) {
       if (toolId !== "bash" && toolId !== "shell") return;
       const cmd = output?.args?.command ?? output?.args?.cmd;
       if (typeof cmd !== "string") return;
-      const verdict = evaluate(cmd);
-      if (verdict.status === "denied") throw new Error(verdictMessage(verdict));
+      throwIfDenied(evaluate(cmd));
     },
     // PATH alias injection so commands invoked inside shell scripts hit the
     // guard wrapper instead of the raw binary.
     "shell.env": (input, output) => {
-      if (!output) return;
-      if (!output.env || typeof output.env !== "object") output.env = {};
-      output.env.PATH = prependShimToPath(output.env.PATH ?? process.env.PATH ?? "", state.shims.dir);
+      injectShimPath(output, state.shims.dir);
     },
     dispose: async () => {
       state.shims.cleanup();
@@ -235,7 +239,7 @@ async function serverV1(input, options) {
             command: tool.schema.string().describe("Shell command line to check"),
             json: tool.schema.boolean().optional().describe("Return machine-readable JSON"),
           },
-          execute: async (args) => whyContent(state, evaluate, args.command, args.json),
+          execute: async (args) => whyContent(evaluate, args.command, args.json),
         }),
         sub_sandbox_export_nono: tool({
           description: EXPORT_DESCRIPTION,

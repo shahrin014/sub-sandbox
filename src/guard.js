@@ -22,7 +22,7 @@ import {
   tokenText,
 } from "./shell.js";
 
-export const DANGEROUS_ENV = new Set([
+const DANGEROUS_ENV = new Set([
   "PATH", "PYTHONPATH", "PYTHONHOME", "NODE_OPTIONS", "NODE_PATH",
   "PERL5LIB", "PERLLIB", "RUBYLIB", "RUBYOPT", "BASH_ENV", "ENV",
   "ZDOTDIR", "IFS", "CDPATH", "PROMPT_COMMAND", "PS1", "PS4",
@@ -30,7 +30,7 @@ export const DANGEROUS_ENV = new Set([
 ]);
 const DANGEROUS_ENV_PREFIXES = ["LD_", "DYLD_"];
 
-export function isDangerousEnvName(name) {
+function isDangerousEnvName(name) {
   if (DANGEROUS_ENV.has(name)) return true;
   return DANGEROUS_ENV_PREFIXES.some((p) => name.startsWith(p));
 }
@@ -77,12 +77,12 @@ export function tokenizePattern(pattern) {
   return tokens;
 }
 
-export function hasGlobChars(text) {
+function hasGlobChars(text) {
   return text.includes("*") || text.includes("?");
 }
 
 // Within-token glob match: `*` any run, `?` one char, everything else literal.
-export function globTokenMatch(patternText, value) {
+function globTokenMatch(patternText, value) {
   let re = "^";
   for (const ch of patternText) {
     if (ch === "*") re += "[\\s\\S]*";
@@ -103,7 +103,7 @@ const LONG_FLAG_RE = /^--([A-Za-z0-9][A-Za-z0-9_-]*)/;
 // Derive required long flags from segments. Mirrors the token forms:
 /// --flag=value  -> {form:"eq"}    --flag value -> {form:"split"}
 //  --flag=*      -> {form:"eq-glob"}  --flag alone -> {form:"flag"}
-export function deriveRequiredFlags(segments) {
+function deriveRequiredFlags(segments) {
   const flags = [];
   const byName = new Map();
   const add = (f) => {
@@ -251,14 +251,10 @@ export function matcherToSegments(matcher) {
   throw new GuardCompileError(`unsupported argv matcher: ${JSON.stringify(matcher)}`);
 }
 
-export function guardLiteralTokens(guard) {
-  return guard.segments.filter((s) => s.type === "token" && !s.glob).map((s) => s.raw);
-}
-
 // Ordered matching of segments against argv tokens (values). `*` segments
 // consume zero or more tokens; position matters (a trailing literal in the
 // pattern must be the last token, as in the source glob).
-export function matchSegments(segments, values) {
+function matchSegments(segments, values) {
   const memo = new Map();
   const go = (si, ti) => {
     const key = si + "," + ti;
@@ -414,7 +410,7 @@ function evaluateAgainstGuard(guard, argvTokens, ctx) {
   return failures;
 }
 
-export function guardsByBase(guards) {
+function guardsByBase(guards) {
   const map = new Map();
   for (const g of guards) {
     const list = map.get(g.commandBase) ?? [];
@@ -467,10 +463,11 @@ function evaluateGuardTokens(argvTokens, byBase, opts = {}) {
   }
 
   if (!candidates.length) {
-    if (argv0Dynamic && containsGuardedWord(rawHint, byBase)) {
+    const guardedWord = argv0Dynamic ? containsGuardedWord(rawHint, byBase) : null;
+    if (guardedWord) {
       return {
         status: "denied",
-        reasons: [{ code: "unverifiable_argv0", message: `command name is dynamic and the invocation mentions guarded command "${containsGuardedWord(rawHint, byBase)}"; refusing unverifiable execution` }],
+        reasons: [{ code: "unverifiable_argv0", message: `command name is dynamic and the invocation mentions guarded command "${guardedWord}"; refusing unverifiable execution` }],
       };
     }
     if (unmatched === "deny") {
@@ -554,6 +551,19 @@ function evaluateSimpleCommand(cmd, env, rawHint, depth) {
   return { ...verdict, argv: values, wrappers };
 }
 
+function evaluateNestedString(script, env, depth) {
+  return evaluateCommandString(script, env.__guards, {
+    ...env.opts,
+    env: env.processEnv,
+    __depth: depth + 1,
+    __byBase: env.__byBase,
+  });
+}
+
+function prefixReasons(reasons, prefix) {
+  return reasons.map((r) => ({ ...r, message: `${prefix}: ${r.message}` }));
+}
+
 function evaluateExecForm(cls, argv, env, rawHint, depth) {
   const byBase = env.__byBase;
   const payloadDynamic = cls.payloadTokens.some((t) => typeof t === "object" && t.dynamic);
@@ -567,11 +577,10 @@ function evaluateExecForm(cls, argv, env, rawHint, depth) {
       return { status: "denied", reasons: [{ code: "opaque_dynamic_payload", message: `${cls.base} payload is dynamic and cannot be verified` }] };
     }
     const script = cls.kind === "eval" ? payloadText : String(cls.payloadTokens[0].value);
-    const inner = evaluateCommandString(script, env.__guards, { ...env.opts, env: env.processEnv, __depth: depth + 1, __byBase: byBase });
-    const innerStatus = inner.status === "denied" ? "denied" : inner.status === "allowed" ? "allowed" : "unguarded";
+    const inner = evaluateNestedString(script, env, depth);
     return {
-      status: innerStatus,
-      reasons: inner.reasons.map((r) => ({ ...r, message: `${cls.base} payload: ${r.message}` })),
+      status: inner.status,
+      reasons: prefixReasons(inner.reasons, `${cls.base} payload`),
       subcommands: inner.subcommands,
     };
   }
@@ -583,11 +592,11 @@ function evaluateExecForm(cls, argv, env, rawHint, depth) {
       }
       return null; // unguarded: the remote command is governed by OpenCode permissions
     }
-    const inner = evaluateCommandString(payloadText, env.__guards, { ...env.opts, env: env.processEnv, __depth: depth + 1, __byBase: byBase });
+    const inner = evaluateNestedString(payloadText, env, depth);
     if (inner.status === "unguarded") return null;
     return {
       status: inner.status,
-      reasons: inner.reasons.map((r) => ({ ...r, message: `${label} payload: ${r.message}` })),
+      reasons: prefixReasons(inner.reasons, `${label} payload`),
       subcommands: inner.subcommands,
     };
   }
@@ -606,9 +615,9 @@ function evaluateExecForm(cls, argv, env, rawHint, depth) {
         try {
           const path = resolve(env.opts.cwd ?? process.cwd(), normalizeCommandPath(tokenText(fileTok), env.processEnv));
           const content = readFileSync(path, "utf8");
-          const inner = evaluateCommandString(content, env.__guards, { ...env.opts, env: env.processEnv, __depth: depth + 1, __byBase: byBase });
+          const inner = evaluateNestedString(content, env, depth);
           if (inner.status !== "unguarded") {
-            return { status: inner.status, reasons: inner.reasons.map((r) => ({ ...r, message: `sourced file: ${r.message}` })), subcommands: inner.subcommands };
+            return { status: inner.status, reasons: prefixReasons(inner.reasons, "sourced file"), subcommands: inner.subcommands };
           }
           return null;
         } catch { /* fall through to deny */ }
@@ -733,9 +742,4 @@ export function evaluateArgv(command, args, guards, opts = {}) {
     resolveExecutable: opts.resolveExecutable,
   });
   return { ...verdict, argv: values };
-}
-
-export function isBlockingVerdict(verdict, state) {
-  if (state?.broken) return true;
-  return verdict.status === "denied";
 }

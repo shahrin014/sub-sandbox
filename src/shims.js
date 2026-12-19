@@ -31,7 +31,7 @@ function isExecutableFile(path) {
 
 // A JavaScript runtime capable of running bin/shim.js. Under Node that is
 // the current executable; under other hosts, look for node/bun on PATH.
-export function resolveRuntimePath(env = process.env) {
+function resolveRuntimePath(env = process.env) {
   const exec = process.execPath;
   if (process.versions?.node && exec) return exec;
   const names = process.versions?.bun ? ["bun", "node"] : ["node", "bun"];
@@ -52,7 +52,7 @@ export function prependShimToPath(pathValue, shimDir) {
   return parts.join(delimiter);
 }
 
-export function shimScript({ command, runtime, runner = RUNNER_PATH, configPath }) {
+function shimScript({ command, runtime, runner = RUNNER_PATH, configPath }) {
   return [
     "#!/bin/sh",
     `# sub-sandbox guard alias for ${command.replace(/[^\w.+-]/g, "_")}: checks permissions before calling the intended binary.`,
