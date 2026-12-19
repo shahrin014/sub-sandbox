@@ -8,19 +8,19 @@ This document maps each feature to its source, entry points, tests, and call pat
 |---|---|---|---|
 | Guard compilation, pattern segments, required flags, deny rules | `src/guard.js`: `compilePatternGuard()`, `compileExplicitGuard()`, `buildGuard()`, `deriveRequiredFlags()` | Config loading, CLI, profile import | `test/unit/guard.test.js` |
 | Shell scanner, wrappers, compound commands, exec forms, dynamic tokens | `src/shell.js`: `parseShell()`, `resolveSimpleCommand()`, `classifyExec()`, `normalizeCommandPath()` | `evaluateCommandString()` | `test/unit/shell.test.js` |
-| Command string evaluation and `why` rendering | `src/guard.js`: `evaluateCommandString()`, `evaluateArgv()`, `formatWhy()`, `describeGuard()`. Both entry points share `evaluateGuardTokens()`. | Hooks, CLI `why`, `sub_sandbox_why`, alias runner | `test/unit/guard.test.js`, `test/unit/shims.test.js` |
-| OpenCode 2.x enforcement layers | `src/index.js`: `setupV2()` | `permission.evaluate`, `tool.execute.before`, `shell.create.before` | `test/integration/plugin.test.js` |
-| OpenCode 1.x compatibility | `src/index.js`: `serverV1()` | `tool.execute.before`, `shell.env`, optional `sub_sandbox_*` tools | `test/integration/plugin.test.js`, `test/integration/opencode-binary.test.js` |
+| Command string evaluation and `why` rendering | `src/guard.js`: `evaluateCommandString()`, `evaluateArgv()`, `formatWhy()`, `describeGuard()`. Both entry points share `evaluateGuardTokens()`. Nested exec forms use `evaluateNestedString()` and `prefixReasons()`. | Hooks, CLI `why`, `sub_sandbox_why`, alias runner | `test/unit/guard.test.js`, `test/unit/shims.test.js` |
+| OpenCode 2.x enforcement layers | `src/index.js`: `setupV2()`, shared `createRuntime()`, `injectShimPath()`, `throwIfDenied()` | `permission.evaluate`, `tool.execute.before`, `shell.create.before` | `test/integration/plugin.test.js` |
+| OpenCode 1.x compatibility | `src/index.js`: `serverV1()`, shared `createRuntime()`, `injectShimPath()`, `throwIfDenied()` | `tool.execute.before`, `shell.env`, optional `sub_sandbox_*` tools | `test/integration/plugin.test.js`, `test/integration/opencode-binary.test.js` |
 | Read-only tools inside OpenCode | `src/index.js`: `whyContent()`, `exportContent()`, `guardsContent()` | `sub_sandbox_why`, `sub_sandbox_export_nono`, `sub_sandbox_guards` | `test/integration/plugin.test.js` |
 | PATH alias generation for shell scripts | `src/shims.js`: `materializeShims()`, `shimScript()`, `prependShimToPath()`, `resolveRuntimePath()` | `setupV2()`, `serverV1()` | `test/unit/shims.test.js`, `test/integration/shims.test.js` |
 | Alias runner at command call time | `bin/shim.js`: `main()` | Generated wrapper in shim directory | `test/integration/shims.test.js` |
 | Configuration loading and precedence | `src/config.js`: `loadGuardConfig()`, `opencodeConfigCandidates()`, `effectiveShellRules()` | Plugin startup, CLI | `test/unit/config.test.js` |
 | JSONC parsing for configs and profiles | `src/jsonc.js`: `parseJsonc()` | `src/config.js` | `test/unit/jsonc.test.js` |
 | Export to nono profile | `src/nono.js`: `exportNonoProfile()`, `guardToMatcher()`, `synthesizedDenies()` | CLI `export`, `sub_sandbox_export_nono` | `test/unit/nono.test.js`, `test/unit/nono-translation.test.js` |
-| Import from nono profile | `src/nono.js`: `profileToGuards()`, `extensionToGuards()`, `matcherToSegments()` | `loadGuardConfig()` | `test/unit/nono.test.js`, `test/unit/nono-permutations.test.js` |
+| Import from nono profile | `src/nono.js`: `profileToGuards()`, `guardFromPolicyRule()`, `denyRuleToSequence()`, `extensionToGuards()`, `matcherToSegments()` | `loadGuardConfig()` | `test/unit/nono.test.js`, `test/unit/nono-permutations.test.js` |
 | Export behavior comparison against nono rules | `test/scenarios/nono-scenarios.js`, `test/scenarios/helpers.js` | Scenario tests | `test/unit/nono-behavior.test.js`, `test/integration/nono-binary.test.js` |
-| CLI commands and exit codes | `bin/sub-sandbox.js`: `main()`, `parseArgs()` | `sub-sandbox why`, `sub-sandbox export`, `sub-sandbox guards` | `test/integration/cli.test.js` |
-| Fail-closed misconfiguration | `src/index.js`: `buildState()`, `makeEvaluator()`. `src/guard.js` parse failures. `bin/shim.js` config read failure. | Plugin startup, hooks, alias runner | `test/unit/config.test.js`, `test/integration/plugin.test.js` |
+| CLI commands, repeated `--guard=` flags, and exit codes | `bin/sub-sandbox.js`: `main()`, single-pass `parseArgs()` | `sub-sandbox why`, `sub-sandbox export`, `sub-sandbox guards` | `test/integration/cli.test.js` |
+| Fail-closed misconfiguration | `src/index.js`: `buildState()`, `makeEvaluator()`, `createRuntime()`. `src/guard.js` parse failures. `bin/shim.js` config read failure. | Plugin startup, hooks, alias runner | `test/unit/config.test.js`, `test/integration/plugin.test.js` |
 
 ## Feature clusters
 
@@ -93,7 +93,7 @@ flowchart TB
 | Session shell call with `!` on V2 | `shell.create.before` | Checked by PATH alias wrapper and `bin/shim.js` | Direct session-shell endpoint bypasses permission and tool hooks. |
 | Shell tool call on V1 | `tool.execute.before` | Checked by PATH alias wrapper and `bin/shim.js` | `shell.env` injects the shim directory into `PATH`. |
 | Session shell call on V1 | `tool.execute.before` in the tested host flow | Checked by PATH alias wrapper and `bin/shim.js` | `shell.env` injects the shim directory into `PATH`. Covered by the gated binary test. |
-| Script run by either host path | Script file is not read. Alias checks final argv at call time. | Denied command returns exit code 126 before the real binary runs. | Bypassed by an absolute path, a `PATH` override, or direct `execve` without PATH lookup. |
+| Script run by either host path | Script file is not read. Alias checks final argv at call time through `evaluateArgv()` and shared `evaluateGuardTokens()`. | Denied command returns exit code 126 before the real binary runs. | Bypassed by an absolute path, a `PATH` override, or direct `execve` without PATH lookup. |
 | Guarded command called directly with a path such as `/usr/bin/mycommand` | `evaluateCommandString()` on the command line | Not applicable | Blocks only when the full command line is visible to a hook or parser layer. |
 | `sub-sandbox why` or `sub_sandbox_why` | `evaluateCommandString()` | Not executed | Read-only decision check. Exit code 0 means allowed, 1 means denied, 2 means usage or config error. |
 | `nono run --profile` | nono command policy plus kernel sandbox | Controlled by nono command policy | Exported guards are an approximation recorded in rule reasons and export notes. The plugin enforces the full guard if loaded. |
@@ -118,10 +118,10 @@ flowchart TB
 |---|---|---|
 | Unit | `test/unit/guard.test.js`, `test/unit/shell.test.js` | Pattern compilation, parameter discipline, wrapper unwrapping, exec forms, dynamic tokens. |
 | Unit | `test/unit/config.test.js`, `test/unit/jsonc.test.js` | Configuration sources, precedence, fail-closed errors, JSONC parsing. |
-| Unit | `test/unit/nono.test.js`, `test/unit/nono-translation.test.js`, `test/unit/nono-behavior.test.js`, `test/unit/nono-permutations.test.js` | Profile translation, approximation fidelity, scenario behavior, import round trips. |
+| Unit | `test/unit/nono.test.js`, `test/unit/nono-translation.test.js`, `test/unit/nono-behavior.test.js`, `test/unit/nono-permutations.test.js` | Profile translation, approximation fidelity, default-allow deny conversion and warnings, scenario behavior, import round trips. |
 | Unit | `test/unit/shims.test.js` | Alias config generation and `evaluateArgv()` verdicts. |
 | Integration | `test/integration/plugin.test.js` | V1 and V2 host hooks, permission hardening, `!`-equivalent shell creation path, script non-inspection, tools, round trip. |
 | Integration | `test/integration/shims.test.js` | Real script processes hitting alias wrappers for allow and deny guards. |
-| Integration | `test/integration/cli.test.js` | CLI subcommands and exit codes. |
+| Integration | `test/integration/cli.test.js` | CLI subcommands, repeated `--guard` flags, and exit codes. |
 | Integration, gated | `test/integration/opencode-binary.test.js` | Real OpenCode 1.x server blocks a violating shell endpoint call before the stub binary runs. |
 | Integration, gated | `test/integration/nono-binary.test.js` | Real nono validates exported profiles and returns expected `why` verdicts. |

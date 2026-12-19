@@ -59,13 +59,13 @@ flowchart LR
   style Inputs fill:#fffbeb,stroke:#a16207,color:#422006
 ```
 
-The plugin loads configuration once at startup. Each hook and tool call evaluates against the same compiled guard array. The alias runner reads a serialized copy of that state from its temporary config file.
+The plugin loads configuration once at startup through the shared `createRuntime()` helper. Each hook and tool call evaluates against the same compiled guard array. The alias runner reads a serialized copy of that state from its temporary config file.
 
 ## Configuration loading
 
 `loadGuardConfig()` in `src/config.js` merges three additive sources.
 
-1. Profile files listed in `options.profile`. `profileToGuards()` reads session `invocation_policy` rules into allow and deny guards. `extensionToGuards()` reads the `x-sub-sandbox` block. The extension key is stripped again on export.
+1. Profile files listed in `options.profile`. `profileToGuards()` reads session `invocation_policy` rules into allow and deny guards through `guardFromPolicyRule()`. `extensionToGuards()` reads the `x-sub-sandbox` block. The extension key is stripped again on export.
 2. Plugin option entries in `options.guards`. Entries are guard pattern strings or explicit guard objects.
 3. OpenCode shell permission rules found in global and ancestor `opencode.json` and `opencode.jsonc` files. Last matching rule wins for identical resources, and each effective allow or deny resource becomes a guard. `fromPermissions: false` disables this source.
 
@@ -370,7 +370,7 @@ flowchart LR
 
 nono argv matchers are single literal sequences: `exact`, `prefix`, or `contains`. They cannot express a middle `*`, a glob inside a token, duplicate or abbreviated flag checks, or end position. `guardToMatcher()` picks a sound approximation for each guard, preferring a literal run that carries a mandatory `--flag=value` token. Every dropped constraint is recorded in the rule `reason` and in export notes on stderr or through `withNotes`. The plugin guard remains the exact enforcement point. The exported profile adds defense in depth under `nono run`, and the command `sandbox` and `can_use` sections still govern what a command may do.
 
-The import direction reads `session` allow rules into guards and deny rules into deny sequences. Non-session caller edges produce warnings because the plugin enforces only the session edge. A profile with `default: "allow"` converts only its deny rules, since its allow rules add nothing. At runtime nono executes unlisted commands unmediated under the session sandbox. The plugin follows that runtime behavior with `unmatched: "allow"`. `nono why` answers `command_not_policy_controlled` for unlisted commands because it reports the mediated-edge query, so that query answer differs from runtime behavior.
+The import direction reads `session` allow rules into guards and deny rules into deny sequences. `guardFromPolicyRule()` converts each rule, including the fallback guard for a rule with no argv matcher. Non-session caller edges produce warnings because the plugin enforces only the session edge. A profile with `default: "allow"` converts only its deny rules, warns that its allow rules are redundant, and keeps the deny fallback that blocks all arguments when a deny rule has no matcher. At runtime nono executes unlisted commands unmediated under the session sandbox. The plugin follows that runtime behavior with `unmatched: "allow"`. `nono why` answers `command_not_policy_controlled` for unlisted commands because it reports the mediated-edge query, so that query answer differs from runtime behavior.
 
 ## Trust boundaries
 
