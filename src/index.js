@@ -30,6 +30,30 @@ import { attachRuntimeAbort, createRuntime, runtimeState } from "./runtime.js";
 
 const PLUGIN_ID = "sub-sandbox";
 
+function resolveV1ToolModule() {
+  try {
+    if (typeof import.meta.resolve === "function") return import.meta.resolve("@opencode-ai/plugin");
+  } catch {
+    return null;
+  }
+  return "@opencode-ai/plugin";
+}
+
+async function importWithTimeout(specifier, timeoutMs) {
+  let timer;
+  try {
+    return await Promise.race([
+      import(specifier),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`timed out loading ${specifier}`)), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function sessionIDFromEvent(event) {
   const data = event?.data ?? event?.properties ?? {};
   return data?.sessionID ?? data?.sessionId ?? event?.sessionID ?? event?.properties?.sessionID ?? null;
@@ -202,32 +226,35 @@ async function serverV1(input, options) {
   // .opencode/plugin installs; when it cannot be resolved, the CLI covers
   // `why`/`export` for V1 users).
   try {
-    const mod = await import("@opencode-ai/plugin");
-    const tool = mod.tool;
-    if (tool && typeof tool === "function" && tool.schema) {
-      hooks.tool = {
-        sub_sandbox_why: tool({
-          description: WHY_DESCRIPTION,
-          args: {
-            command: tool.schema.string().describe("Shell command line to check"),
-            json: tool.schema.boolean().optional().describe("Return machine-readable JSON"),
-          },
-          execute: async (args) => whyContent(runtime, args.command, args.json),
-        }),
-        sub_sandbox_export_nono: tool({
-          description: EXPORT_DESCRIPTION,
-          args: {
-            name: tool.schema.string().optional().describe("Profile name (meta.name)"),
-            withNotes: tool.schema.boolean().optional().describe("Include export notes"),
-          },
-          execute: async (args) => exportContent(state, args ?? {}),
-        }),
-        sub_sandbox_guards: tool({
-          description: GUARDS_DESCRIPTION,
-          args: {},
-          execute: async () => guardsContent(state),
-        }),
-      };
+    const specifier = resolveV1ToolModule();
+    if (specifier) {
+      const mod = await importWithTimeout(specifier, 2000);
+      const tool = mod.tool;
+      if (tool && typeof tool === "function" && tool.schema) {
+        hooks.tool = {
+          sub_sandbox_why: tool({
+            description: WHY_DESCRIPTION,
+            args: {
+              command: tool.schema.string().describe("Shell command line to check"),
+              json: tool.schema.boolean().optional().describe("Return machine-readable JSON"),
+            },
+            execute: async (args) => whyContent(runtime, args.command, args.json),
+          }),
+          sub_sandbox_export_nono: tool({
+            description: EXPORT_DESCRIPTION,
+            args: {
+              name: tool.schema.string().optional().describe("Profile name (meta.name)"),
+              withNotes: tool.schema.boolean().optional().describe("Include export notes"),
+            },
+            execute: async (args) => exportContent(state, args ?? {}),
+          }),
+          sub_sandbox_guards: tool({
+            description: GUARDS_DESCRIPTION,
+            args: {},
+            execute: async () => guardsContent(state),
+          }),
+        };
+      }
     }
   } catch {
     // V1 tools unavailable in this host; enforcement hook above still applies.

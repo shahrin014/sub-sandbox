@@ -125,11 +125,16 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
     : {};
   const jsonHeaders = { ...auth, "Content-Type": "application/json" };
   async function fetchJson(url, init = {}) {
-    const res = await fetch(url, {
-      signal: AbortSignal.timeout(30_000),
-      ...init,
-      headers: { ...auth, ...(init.headers ?? {}) },
-    });
+    let res;
+    try {
+      res = await fetch(url, {
+        signal: AbortSignal.timeout(30_000),
+        ...init,
+        headers: { ...auth, ...(init.headers ?? {}) },
+      });
+    } catch (e) {
+      assert.fail(`request ${init.method ?? "GET"} ${url} failed: ${e.message}\n${serverLog.slice(-4000)}`);
+    }
     const text = await res.text();
     let json = null;
     try { json = text ? JSON.parse(text) : null; } catch { /* keep text for diagnostics */ }
