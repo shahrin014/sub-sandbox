@@ -225,6 +225,17 @@ pattern; under `nono run` the exported profile is defense in depth, and
 the command sandbox (`sandbox`, `can_use`) still governs what the command
 itself may do.
 
+One framing difference to know when comparing `why` outputs: for a command
+with no entry under `command_policies.commands`, `nono why` answers
+denied/`command_not_policy_controlled` — it is answering the mediated-edge
+query. At runtime nono executes unlisted commands unmediated under the
+session sandbox (its profile guide: "Commands that are not mediated by
+this command policy continue to use the session sandbox's network
+policy"), which matches sub-sandbox's default pass-through for unguarded
+commands. The plugin therefore follows nono's runtime semantics; only the
+`why`-query answer for unlisted commands differs, as noted in the
+scenario tables.
+
 These divergences are pinned as executable scenarios in
 `test/scenarios/nono-scenarios.js`: standard permissions in, expected
 nono JSON (`test/unit/nono-translation.test.js`), then the exported

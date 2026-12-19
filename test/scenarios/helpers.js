@@ -39,10 +39,16 @@ export function loadScenario(scenario) {
   return { loaded, profile, policy: policiesByCommand[scenario.command] };
 }
 
-// nono verdict for one subcommand under a whole profile's policies.
+// nono `why` verdict for one subcommand under a whole profile's policies.
 // When command mediation is active (any command_policies.commands), a
-// command absent from it is denied ("command_not_policy_controlled" in
-// `nono why`); with no policies at all, mediation is inactive -> allow.
+// command absent from it answers denied ("command_not_policy_controlled"):
+// `why` is answering the mediated-edge query ("may this run through a
+// command-policy edge?"), not the runtime question. At runtime nono lets
+// unlisted commands continue unmediated under the session sandbox
+// (profile-authoring guide: "Commands that are not mediated by this
+// command policy continue to use the session sandbox's network policy") —
+// which is exactly the plugin's unmatched pass-through. The scenario
+// tables use why-verdicts; the runtime equivalence is noted per case.
 export function nonoVerdictFor(policiesByCommand, command, args) {
   const policy = policiesByCommand[command];
   if (!policy) return Object.keys(policiesByCommand).length ? "deny" : "allow";

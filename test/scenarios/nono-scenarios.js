@@ -156,9 +156,9 @@ export const PERMUTATION_SCENARIOS = [
       },
     },
     cases: [
-      { line: "mycommand1 && mycommand2 --parameter1=value1", subs: [["mycommand1", []], ["mycommand2", ["--parameter1=value1"]]], nono: "deny", plugin: "deny", note: "mycommand1 missing its parameter (mycommand2 also unlisted -> denied by nono mediation)" },
-      { line: "mycommand1 --parameter1=value1 && mycommand2 --anything", subs: [["mycommand1", ["--parameter1=value1"]], ["mycommand2", ["--anything"]]], nono: "deny", plugin: "allow", note: "DIVERGENCE (documented): with mediation active nono denies unlisted mycommand2 (command_not_policy_controlled); the plugin passes unguarded commands through by default. List mycommand2 in the profile to align them" },
-      { line: "mycommand2 --parameter1=value1 && mycommand1 --parameter1=value1", subs: [["mycommand2", ["--parameter1=value1"]], ["mycommand1", ["--parameter1=value1"]]], nono: "deny", plugin: "allow", note: "DIVERGENCE (documented): same unlisted-command mediation gap, order reversed" },
+      { line: "mycommand1 && mycommand2 --parameter1=value1", subs: [["mycommand1", []], ["mycommand2", ["--parameter1=value1"]]], nono: "deny", plugin: "deny", note: "mycommand1 missing its parameter (mycommand2 also unlisted: why-query denied, runtime unmediated — either way the line is denied)" },
+      { line: "mycommand1 --parameter1=value1 && mycommand2 --anything", subs: [["mycommand1", ["--parameter1=value1"]], ["mycommand2", ["--anything"]]], nono: "deny", plugin: "allow", note: "why-query divergence only: nono why answers denied/command_not_policy_controlled for unlisted mycommand2 (no mediated edge), but at runtime nono runs unlisted commands unmediated under the session sandbox — the same pass-through the plugin applies. Runtime-aligned; why-framing differs" },
+      { line: "mycommand2 --parameter1=value1 && mycommand1 --parameter1=value1", subs: [["mycommand2", ["--parameter1=value1"]], ["mycommand1", ["--parameter1=value1"]]], nono: "deny", plugin: "allow", note: "why-query divergence only (same unlisted-command framing), order reversed; runtime-aligned" },
       { line: "mycommand2 --parameter1=value1 && mycommand1", subs: [["mycommand2", ["--parameter1=value1"]], ["mycommand1", []]], nono: "deny", plugin: "deny", note: "guarded subcommand last and missing its parameter" },
     ],
   },

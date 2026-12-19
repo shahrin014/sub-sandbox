@@ -45,6 +45,12 @@ dependencies; plain JS ESM; Node ≥ 18 for tests/CLI.
   `rtk <cmd>` in the same hook) may load before us: keep transparent
   wrappers (`rtk`, `env`, `sudo`, `timeout`, …) unwrapped in
   `src/shell.js` so wrapped invocations stay guarded.
+- Follow nono *runtime* semantics for unguarded commands: unlisted
+  commands continue unmediated under the session sandbox, which is the
+  plugin's unmatched pass-through. `nono why` answering
+  `command_not_policy_controlled`/denied for unlisted commands is the
+  mediated-edge query, not a runtime block — do not flip the
+  `unmatched` default to mimic it.
 
 ## Conventions
 
