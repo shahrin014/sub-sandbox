@@ -8,26 +8,45 @@ import { join } from "node:path";
 import { loadGuardConfig } from "../../src/config.js";
 import { exportNonoProfile } from "../../src/nono.js";
 
-// Write the scenario's permissions as a throwaway project's opencode.json
-// and load guards exactly as the plugin would (fromPermissions path).
-// The temp HOME/XDG dirs are isolated so no host config leaks in.
-export function loadScenario(scenario) {
+// Write permissions as a throwaway project's opencode.json and load guards
+// exactly as the plugin would (fromPermissions path). The temp HOME/XDG
+// dirs are isolated so no host config leaks in.
+export function loadPermissions(permissions, profileName) {
   const root = mkdtempSync(join(tmpdir(), "sub-sandbox-scenario-"));
   const project = join(root, "project");
   const home = join(root, "home");
   mkdirSync(join(home, ".config", "opencode"), { recursive: true });
   mkdirSync(project, { recursive: true });
-  writeFileSync(join(project, "opencode.json"), JSON.stringify({ permissions: scenario.given.permissions }));
+  writeFileSync(join(project, "opencode.json"), JSON.stringify({ permissions }));
   const env = {
     HOME: home,
     XDG_CONFIG_HOME: join(home, ".config"),
     PATH: process.env.PATH ?? "",
   };
   const loaded = loadGuardConfig({ options: {}, cwd: project, env });
-  if (loaded.errors.length) throw new Error(`scenario ${scenario.id} failed to load: ${loaded.errors.join("; ")}`);
-  const { profile } = exportNonoProfile({ guards: loaded.guards, profileName: scenario.id });
-  const policy = profile.command_policies?.commands?.[scenario.command]?.from?.session?.invocation_policy;
-  return { loaded, profile, policy };
+  if (loaded.errors.length) throw new Error(`failed to load permissions: ${loaded.errors.join("; ")}`);
+  const { profile } = exportNonoProfile({ guards: loaded.guards, profileName });
+  const commands = profile.command_policies?.commands ?? {};
+  const policiesByCommand = {};
+  for (const [name, def] of Object.entries(commands)) {
+    policiesByCommand[name] = def.from?.session?.invocation_policy;
+  }
+  return { loaded, profile, policiesByCommand };
+}
+
+export function loadScenario(scenario) {
+  const { loaded, profile, policiesByCommand } = loadPermissions(scenario.given.permissions, scenario.id);
+  return { loaded, profile, policy: policiesByCommand[scenario.command] };
+}
+
+// nono verdict for one subcommand under a whole profile's policies.
+// When command mediation is active (any command_policies.commands), a
+// command absent from it is denied ("command_not_policy_controlled" in
+// `nono why`); with no policies at all, mediation is inactive -> allow.
+export function nonoVerdictFor(policiesByCommand, command, args) {
+  const policy = policiesByCommand[command];
+  if (!policy) return Object.keys(policiesByCommand).length ? "deny" : "allow";
+  return evaluateNonoPolicy(policy, args);
 }
 
 // --- nono invocation_policy semantics -------------------------------------

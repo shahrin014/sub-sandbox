@@ -14,7 +14,9 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { SCENARIOS } from "../scenarios/nono-scenarios.js";
+import { PERMUTATION_SCENARIOS, SCENARIOS } from "../scenarios/nono-scenarios.js";
+import { loadPermissions } from "../scenarios/helpers.js";
+import { exportNonoProfile } from "../../src/nono.js";
 
 const execFileAsync = promisify(execFile);
 const NONO_BIN = process.env.NONO_BIN;
@@ -61,6 +63,43 @@ for (const scenario of SCENARIOS) {
       // nono why reports "allowed" / "denied"; scenarios use "allow" / "deny".
       const normalized = verdict.status === "denied" ? "deny" : verdict.status === "allowed" ? "allow" : verdict.status;
       assert.equal(normalized, c.nono, `nono why argv=[${c.argv.join(" ")}] (${c.note})`);
+    }
+  });
+}
+
+// Compound permutations: export once per scenario, validate, then ask
+// `nono why` about every subcommand of every compound line. Overall
+// nono verdict for a line = deny if any subcommand denies.
+for (const scenario of PERMUTATION_SCENARIOS) {
+  test(`nono why permutations [${scenario.id}]: ${scenario.title}`, opts, async () => {
+    const home = mkdtempSync(join(tmpdir(), "sub-sandbox-nono-"));
+    const configHome = join(home, ".config");
+    const profilesDir = join(configHome, "nono", "profiles");
+    mkdirSync(profilesDir, { recursive: true });
+    const profilePath = join(profilesDir, `${scenario.id}.json`);
+    const env = { ...process.env, XDG_CONFIG_HOME: configHome, HOME: home };
+
+    const { loaded } = loadPermissions(scenario.given.permissions, scenario.id);
+    const { profile } = exportNonoProfile({ guards: loaded.guards, profileName: scenario.id });
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(profilePath, JSON.stringify(profile, null, 2));
+
+    const validate = await run(NONO_BIN, ["profile", "validate", profilePath], env);
+    assert.equal(validate.code, 0, `nono profile validate failed:\n${validate.stdout}\n${validate.stderr}`);
+
+    for (const c of scenario.cases) {
+      let overall = "allow";
+      for (const [command, argv] of c.subs) {
+        const why = await run(NONO_BIN, [
+          "--silent", "why", "--json", "--profile", scenario.id,
+          "--command", command, "--", ...argv,
+        ], env);
+        const out = why.stdout.slice(why.stdout.indexOf("{"));
+        const verdict = JSON.parse(out);
+        const normalized = verdict.status === "denied" ? "deny" : verdict.status === "allowed" ? "allow" : verdict.status;
+        if (normalized === "deny") overall = "deny";
+      }
+      assert.equal(overall, c.nono, `nono why overall for "${c.line}" (${c.note})`);
     }
   });
 }

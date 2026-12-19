@@ -93,3 +93,73 @@ export const SCENARIOS = [
     ],
   },
 ];
+
+// Compound-command permutations over two commands. Each case spells out
+// its subcommands explicitly ([command, argvAfterCommand] pairs) so the
+// table can be checked by eye. `nono` = overall verdict when every
+// subcommand is checked with `nono why` (deny if ANY subcommand denies;
+// an unlisted command denies while mediation is active — see
+// helpers.nonoVerdictFor). `plugin` = sub-sandbox why verdict for the
+// whole compound line.
+export const PERMUTATION_SCENARIOS = [
+  {
+    id: "compound-both-guarded",
+    title: "mycommand1 + mycommand2, each with its own mandatory parameter",
+    given: {
+      permissions: [
+        { action: "shell", resource: "mycommand1 * --parameter1=value1", effect: "allow" },
+        { action: "shell", resource: "mycommand2 * --parameter2=value2", effect: "allow" },
+      ],
+    },
+    expectedNonoByCommand: {
+      mycommand1: {
+        default: "deny",
+        allow: [{ contains: ["--parameter1=value1"] }],
+        deny: [{ contains: ["--parameter1"] }],
+      },
+      mycommand2: {
+        default: "deny",
+        allow: [{ contains: ["--parameter2=value2"] }],
+        deny: [{ contains: ["--parameter2"] }],
+      },
+    },
+    cases: [
+      { line: "mycommand1 --parameter1=value1 && mycommand2 --parameter2=value2", subs: [["mycommand1", ["--parameter1=value1"]], ["mycommand2", ["--parameter2=value2"]]], nono: "allow", plugin: "allow", note: "both subcommands carry their own mandatory parameter" },
+      { line: "mycommand1 && mycommand2 --parameter2=value2", subs: [["mycommand1", []], ["mycommand2", ["--parameter2=value2"]]], nono: "deny", plugin: "deny", note: "first subcommand missing its mandatory parameter" },
+      { line: "mycommand1 --parameter1=value1 && mycommand2", subs: [["mycommand1", ["--parameter1=value1"]], ["mycommand2", []]], nono: "deny", plugin: "deny", note: "second subcommand missing its mandatory parameter" },
+      { line: "mycommand1 && mycommand2 --parameter1=value1", subs: [["mycommand1", []], ["mycommand2", ["--parameter1=value1"]]], nono: "deny", plugin: "deny", note: "original shape: parameter1 appears only in the second subcommand; satisfies neither guard (mycommand2 needs parameter2)" },
+      { line: "mycommand1 --parameter1=value1 && mycommand2 --parameter1=value1", subs: [["mycommand1", ["--parameter1=value1"]], ["mycommand2", ["--parameter1=value1"]]], nono: "deny", plugin: "deny", note: "mycommand2 given the wrong parameter" },
+      { line: "mycommand1 --parameter1=evil && mycommand2 --parameter2=value2", subs: [["mycommand1", ["--parameter1=evil"]], ["mycommand2", ["--parameter2=value2"]]], nono: "deny", plugin: "deny", note: "wrong value in first subcommand" },
+      { line: "mycommand1 --parameter1=value1 ; mycommand2 --parameter2=value2", subs: [["mycommand1", ["--parameter1=value1"]], ["mycommand2", ["--parameter2=value2"]]], nono: "allow", plugin: "allow", note: "semicolon sequence, both compliant" },
+      { line: "mycommand1 --parameter1=value1 | mycommand2 --parameter2=value2", subs: [["mycommand1", ["--parameter1=value1"]], ["mycommand2", ["--parameter2=value2"]]], nono: "allow", plugin: "allow", note: "pipe, both compliant" },
+      { line: "mycommand1 | mycommand2 --parameter2=value2", subs: [["mycommand1", []], ["mycommand2", ["--parameter2=value2"]]], nono: "deny", plugin: "deny", note: "pipe feeding from a non-compliant first subcommand" },
+      { line: "mycommand1 --parameter1=value1 || mycommand2", subs: [["mycommand1", ["--parameter1=value1"]], ["mycommand2", []]], nono: "deny", plugin: "deny", note: "|| fallback subcommand evaluated on its own argv: missing parameter2" },
+      { line: "mycommand2 --parameter2=value2 && mycommand1 --parameter1=value1", subs: [["mycommand2", ["--parameter2=value2"]], ["mycommand1", ["--parameter1=value1"]]], nono: "allow", plugin: "allow", note: "reversed order, both compliant" },
+      { line: "mycommand1 --parameter1=value1 extra && mycommand2 --parameter2=value2", subs: [["mycommand1", ["--parameter1=value1", "extra"]], ["mycommand2", ["--parameter2=value2"]]], nono: "allow", plugin: "deny", note: "DIVERGENCE (documented): nono contains matches anywhere; plugin enforces glob position (parameter must be final)" },
+      { line: "mycommand1 --parameter1=value2 && mycommand2 --parameter2=value1", subs: [["mycommand1", ["--parameter1=value2"]], ["mycommand2", ["--parameter2=value1"]]], nono: "deny", plugin: "deny", note: "values swapped between the two commands" },
+      { line: "mycommand1 --parameter1=value1 && mycommand2 --parameter2=value2 && mycommand1", subs: [["mycommand1", ["--parameter1=value1"]], ["mycommand2", ["--parameter2=value2"]], ["mycommand1", []]], nono: "deny", plugin: "deny", note: "third subcommand revisits mycommand1 without its parameter" },
+    ],
+  },
+  {
+    id: "compound-one-guarded",
+    title: "Only mycommand1 guarded; mycommand2 unguarded",
+    given: {
+      permissions: [
+        { action: "shell", resource: "mycommand1 * --parameter1=value1", effect: "allow" },
+      ],
+    },
+    expectedNonoByCommand: {
+      mycommand1: {
+        default: "deny",
+        allow: [{ contains: ["--parameter1=value1"] }],
+        deny: [{ contains: ["--parameter1"] }],
+      },
+    },
+    cases: [
+      { line: "mycommand1 && mycommand2 --parameter1=value1", subs: [["mycommand1", []], ["mycommand2", ["--parameter1=value1"]]], nono: "deny", plugin: "deny", note: "mycommand1 missing its parameter (mycommand2 also unlisted -> denied by nono mediation)" },
+      { line: "mycommand1 --parameter1=value1 && mycommand2 --anything", subs: [["mycommand1", ["--parameter1=value1"]], ["mycommand2", ["--anything"]]], nono: "deny", plugin: "allow", note: "DIVERGENCE (documented): with mediation active nono denies unlisted mycommand2 (command_not_policy_controlled); the plugin passes unguarded commands through by default. List mycommand2 in the profile to align them" },
+      { line: "mycommand2 --parameter1=value1 && mycommand1 --parameter1=value1", subs: [["mycommand2", ["--parameter1=value1"]], ["mycommand1", ["--parameter1=value1"]]], nono: "deny", plugin: "allow", note: "DIVERGENCE (documented): same unlisted-command mediation gap, order reversed" },
+      { line: "mycommand2 --parameter1=value1 && mycommand1", subs: [["mycommand2", ["--parameter1=value1"]], ["mycommand1", []]], nono: "deny", plugin: "deny", note: "guarded subcommand last and missing its parameter" },
+    ],
+  },
+];
