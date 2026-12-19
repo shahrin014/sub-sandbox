@@ -58,6 +58,30 @@ test("compound commands, substitutions and shells cannot smuggle a bypass", () =
   assert.equal(ev('bash -c "$SCRIPT"').status, "denied");
 });
 
+test("mandatory parameter does not transfer across compound subcommands", () => {
+  const one = [compilePatternGuard("mycommand1 * --parameter1=value1")];
+  const both = [...one, compilePatternGuard("mycommand2 * --parameter2=value2")];
+
+  // The parameter appears only in the SECOND subcommand: mycommand1 itself
+  // carries no mandatory parameter, so the compound is denied (the deny
+  // reason is pinned to the mycommand1 subcommand).
+  const smuggled = evaluateCommandString("mycommand1 && mycommand2 --parameter1=value1", one, {});
+  assert.equal(smuggled.status, "denied");
+  assert.ok(smuggled.reasons.some((r) => r.subcommand.startsWith("mycommand1")));
+  assert.equal(evaluateCommandString("mycommand1 && mycommand2 --parameter1=value1", both, {}).status, "denied");
+  assert.equal(evaluateCommandString("mycommand1 | mycommand2 --parameter1=value1", both, {}).status, "denied");
+
+  // Each guarded subcommand must carry its OWN mandatory parameter.
+  assert.equal(evaluateCommandString("mycommand1 --parameter1=value1 && mycommand2 --parameter2=value2", both, {}).status, "allowed");
+  assert.equal(evaluateCommandString("mycommand1 --parameter1=value1 | mycommand2 --parameter2=value2", both, {}).status, "allowed");
+  assert.equal(evaluateCommandString("mycommand1 --parameter1=value1 && mycommand2 --parameter1=value1", both, {}).status, "denied");
+
+  // An unguarded second subcommand passes through in the default mode,
+  // and is denied under unmatched=deny.
+  assert.equal(evaluateCommandString("mycommand1 --parameter1=value1 && mycommand2 --anything", one, {}).status, "allowed");
+  assert.equal(evaluateCommandString("mycommand1 --parameter1=value1 && mycommand2 --anything", one, { unmatched: "deny" }).status, "denied");
+});
+
 test("busybox, container exec, ssh and env -S payloads cannot bypass", () => {
   assert.equal(ev('busybox sh -c "mycommand --parameter=evil"').status, "denied");
   assert.equal(ev("busybox mycommand --parameter=evil").status, "denied");
