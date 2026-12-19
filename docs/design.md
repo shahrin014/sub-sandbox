@@ -335,6 +335,7 @@ The runner also handles these details.
 - It honors a guard's pinned `executable` string and reports that path to `evaluateArgv()` so executable and `sha256` checks compare the real binary.
 - It uses the caller's current working directory, so a script that changes directory still reaches the intended binary in that directory.
 - It returns exit code 126 on guard denial and 127 when the intended binary is missing or cannot spawn.
+- It inherits stdin, stdout, and stderr for the intended binary, so interactive input, pipelines, shell redirection, and stream separation pass through unchanged. A denied alias writes only the guard message to stderr.
 - A denied command in a compound script stops only that command. Later commands run unless the script checks the exit code. In the test fixture, running `echo before && mycommand --parameter=evil; exit 3` prints `before`, logs the denial, exits 3, and never calls the binary.
 
 ### Paths the alias does not cover

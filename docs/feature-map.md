@@ -125,7 +125,7 @@ flowchart TB
 | Unit | `test/unit/nono.test.js`, `test/unit/nono-translation.test.js`, `test/unit/nono-behavior.test.js`, `test/unit/nono-permutations.test.js` | Profile translation, approximation fidelity, default-allow deny conversion and warnings, scenario behavior, import round trips. |
 | Unit | `test/unit/shims.test.js` | Alias config generation and `evaluateArgv()` verdicts. |
 | Integration | `test/integration/plugin.test.js` | V1 and V2 host hooks, permission hardening, `!`-equivalent shell creation path, script non-inspection, tools, round trip, session report recording and finalization. |
-| Integration | `test/integration/shims.test.js` | Real script processes hitting alias wrappers for allow and deny guards, including alias report events. |
+| Integration | `test/integration/shims.test.js` | Real script processes hitting alias wrappers for allow and deny guards, alias report events, stdin/stdout/stderr passthrough, redirection, pipelines, and exit status. |
 | Integration | `test/integration/cli.test.js` | CLI subcommands, repeated `--guard` flags, report queries, and exit codes. |
 | Integration, gated | `test/integration/opencode-binary.test.js` | Real OpenCode 1.x server blocks a violating shell endpoint call before the stub binary runs. |
 | Integration, gated | `test/integration/nono-binary.test.js` | Real nono validates exported profiles and returns expected `why` verdicts. |

@@ -16,7 +16,7 @@ import { join, resolve } from "node:path";
 import { loadPermissions } from "../scenarios/helpers.js";
 import { materializeShims, prependShimToPath } from "../../src/shims.js";
 
-function fixture(permissions, name, report = null, extraEnv = {}) {
+function fixture(permissions, name, report = null, extraEnv = {}, stubBody = null) {
   const root = mkdtempSync(join(tmpdir(), "sub-sandbox-alias-"));
   const realBin = join(root, "real-bin");
   const scripts = join(root, "scripts");
@@ -24,7 +24,8 @@ function fixture(permissions, name, report = null, extraEnv = {}) {
   mkdirSync(realBin, { recursive: true });
   mkdirSync(scripts, { recursive: true });
   const stub = join(realBin, "mycommand");
-  writeFileSync(stub, `#!/bin/sh\nprintf 'called:%s\\n' "$*" >> ${JSON.stringify(marker)}\nprintf 'ran:%s\\n' "$*"\n`);
+  const stubContent = stubBody ?? `#!/bin/sh\nprintf 'called:%s\\n' "$*" >> ${JSON.stringify(marker)}\nprintf 'ran:%s\\n' "$*"\n`;
+  writeFileSync(stub, stubContent);
   chmodSync(stub, 0o755);
   const { loaded } = loadPermissions(permissions, name);
   const shims = materializeShims({ guards: loaded.guards, unmatched: loaded.unmatched, cwd: root, report });
@@ -38,12 +39,43 @@ function fixture(permissions, name, report = null, extraEnv = {}) {
     writeFileSync(p, `#!/bin/sh\n${body}\n`);
     return p;
   };
-  const runScript = (fileName) => spawnSync("sh", [join(scripts, fileName)], { cwd: root, env, encoding: "utf8", timeout: 30_000 });
+  const runScript = (fileName, options = {}) => spawnSync("sh", [join(scripts, fileName)], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    timeout: 30_000,
+    ...options,
+  });
   const cleanup = () => {
     shims.cleanup();
     rmSync(root, { recursive: true, force: true });
   };
   return { root, marker, shims, env, writeScript, runScript, cleanup };
+}
+
+function stdioFixture(name) {
+  const stubBody = `#!/bin/sh
+mode=$1
+shift
+case "$mode" in
+  stdin) cat ;;
+  stdout) printf 'child-stdout:%s\\n' "$1" ;;
+  stderr) printf 'child-stderr:%s\\n' "$1" >&2 ;;
+  both)
+    cat
+    printf 'child-stdout:%s\\n' "$1"
+    printf 'child-stderr:%s\\n' "$1" >&2
+    exit "\${2:-0}"
+    ;;
+esac
+`;
+  return fixture(
+    [{ action: "shell", resource: "mycommand *", effect: "allow" }],
+    name,
+    null,
+    {},
+    stubBody,
+  );
 }
 
 test("deny rule: command set as deny cannot run from inside a shell script (alias blocks)", () => {
@@ -152,6 +184,116 @@ test("alias also guards compound and nested script invocations; why reports deni
     assert.match(res.stderr, /\[sub-sandbox\] denied/);
     assert.doesNotMatch(res.stdout, /ran:/);
     assert.equal(existsSync(f.marker), false);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("stdio: stdin passes through to the shimmed binary", () => {
+  const f = stdioFixture("alias-stdio-stdin");
+  try {
+    f.writeScript("stdin.sh", "mycommand stdin");
+    const res = f.runScript("stdin.sh", { input: "first line\nsecond line\n" });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, "first line\nsecond line\n");
+    assert.equal(res.stderr, "");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("stdio: stdout passes through without shim noise", () => {
+  const f = stdioFixture("alias-stdio-stdout");
+  try {
+    f.writeScript("stdout.sh", "mycommand stdout payload");
+    const res = f.runScript("stdout.sh");
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, "child-stdout:payload\n");
+    assert.equal(res.stderr, "");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("stdio: stderr passes through separately from stdout", () => {
+  const f = stdioFixture("alias-stdio-stderr");
+  try {
+    f.writeScript("stderr.sh", "mycommand stderr trouble");
+    const res = f.runScript("stderr.sh");
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, "");
+    assert.equal(res.stderr, "child-stderr:trouble\n");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("stdio: stdin, stdout, stderr, and exit status pass through together", () => {
+  const f = stdioFixture("alias-stdio-combined");
+  try {
+    f.writeScript("combined.sh", "mycommand both payload 7");
+    const res = f.runScript("combined.sh", { input: "typed-input\n" });
+    assert.equal(res.status, 7, res.stderr);
+    assert.equal(res.stdout, "typed-input\nchild-stdout:payload\n");
+    assert.equal(res.stderr, "child-stderr:payload\n");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("stdio: shell redirection preserves stdin, stdout, and stderr files", () => {
+  const f = stdioFixture("alias-stdio-redirect");
+  try {
+    f.writeScript("redirect.sh", [
+      "printf 'redirected-input\\n' > in.txt",
+      "mycommand both payload 0 < in.txt > out.txt 2> err.txt",
+    ].join("\n"));
+    const res = f.runScript("redirect.sh");
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, "");
+    assert.equal(res.stderr, "");
+    assert.equal(readFileSync(join(f.root, "out.txt"), "utf8"), "redirected-input\nchild-stdout:payload\n");
+    assert.equal(readFileSync(join(f.root, "err.txt"), "utf8"), "child-stderr:payload\n");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("stdio: shell pipelines preserve piped stdin and stdout", () => {
+  const f = stdioFixture("alias-stdio-pipeline");
+  try {
+    f.writeScript("pipeline.sh", "printf 'piped-in\\n' | mycommand both payload 0 | tr 'a-z' 'A-Z'");
+    const res = f.runScript("pipeline.sh");
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, "PIPED-IN\nCHILD-STDOUT:PAYLOAD\n");
+    assert.equal(res.stderr, "child-stderr:payload\n");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("stdio: denial writes only the guard message to stderr and no child output", () => {
+  const f = fixture(
+    [{ action: "shell", resource: "mycommand allowed *", effect: "allow" }],
+    "alias-stdio-denied",
+    null,
+    {},
+    `#!/bin/sh
+cat
+printf 'child-out\\n'
+printf 'child-err\\n' >&2
+`,
+  );
+  try {
+    f.writeScript("denied.sh", "mycommand denied > out.txt 2> err.txt");
+    const res = f.runScript("denied.sh", { input: "unused-input\n" });
+    assert.equal(res.status, 126, res.stderr);
+    assert.equal(res.stdout, "");
+    assert.equal(res.stderr, "");
+    assert.equal(readFileSync(join(f.root, "out.txt"), "utf8"), "");
+    const err = readFileSync(join(f.root, "err.txt"), "utf8");
+    assert.match(err, /\[sub-sandbox\] denied/);
+    assert.doesNotMatch(err, /child-err/);
   } finally {
     f.cleanup();
   }
