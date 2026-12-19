@@ -15,11 +15,18 @@ function usage() {
 }
 
 function parseArgs(argv) {
-  const out = { positional: [], flags: {} };
+  const out = { positional: [], flags: {}, guardFlags: [] };
+  let afterSeparator = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--") { out.positional.push(...argv.slice(i + 1)); break; }
+    if (afterSeparator) {
+      out.positional.push(a);
+      if (a.startsWith("--guard=")) out.guardFlags.push(a.slice("--guard=".length));
+      continue;
+    }
+    if (a === "--") { afterSeparator = true; continue; }
     if (a.startsWith("--")) {
+      if (a.startsWith("--guard=")) out.guardFlags.push(a.slice("--guard=".length));
       const eq = a.indexOf("=");
       if (eq !== -1) out.flags[a.slice(2, eq)] = a.slice(eq + 1);
       else if (i + 1 < argv.length && !argv[i + 1].startsWith("--") && argv[i + 1] !== "--") out.flags[a.slice(2)] = argv[++i];
@@ -35,12 +42,7 @@ async function main() {
     console.log(usage());
     return cmd ? 0 : 2;
   }
-  const { positional, flags } = parseArgs(rest);
-  // parseArgs overwrites repeated --guard; re-scan for repeats.
-  const guardFlags = [];
-  for (const a of rest) {
-    if (a.startsWith("--guard=")) guardFlags.push(a.slice("--guard=".length));
-  }
+  const { positional, flags, guardFlags } = parseArgs(rest);
   const options = {};
   if (flags.profile) options.profile = flags.profile;
   if (guardFlags.length) options.guards = guardFlags;

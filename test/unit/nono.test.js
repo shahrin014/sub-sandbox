@@ -78,6 +78,45 @@ test("profile -> guards round trip enforces nono-authored policies", () => {
   assert.equal(evaluateCommandString("mycommand --force --parameter=value1", guards, {}).status, "denied");
 });
 
+test("profile -> guards converts default-allow deny rules and warns on redundant allow rules", () => {
+  const profile = {
+    meta: { name: "p" },
+    command_policies: {
+      commands: {
+        mycommand: {
+          from: {
+            session: {
+              invocation_policy: {
+                default: "allow",
+                allow: [{ argv: { contains: ["--parameter=value1"] } }],
+                deny: [{ argv: { contains: ["--force"] } }],
+              },
+            },
+          },
+        },
+        blocked: {
+          from: {
+            session: {
+              invocation_policy: {
+                default: "allow",
+                deny: [{ reason: "deny all arguments" }],
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  const { guards, warnings } = profileToGuards(profile, "test-profile");
+  assert.ok(warnings.some((w) => w.includes("default allow") && w.includes("allow rules are redundant")));
+  assert.ok(warnings.some((w) => w.includes("deny rule without an argv matcher")));
+  assert.equal(guards.length, 2);
+  assert.ok(guards.every((g) => g.effect === "deny"));
+  assert.equal(evaluateCommandString("mycommand --force", guards, {}).status, "denied");
+  assert.equal(evaluateCommandString("mycommand --parameter=value1", guards, {}).status, "unguarded");
+  assert.equal(evaluateCommandString("blocked --anything", guards, {}).status, "denied");
+});
+
 test("exported profile conforms to the nono invocation policy shape", () => {
   const { profile } = exportNonoProfile({
     guards: [

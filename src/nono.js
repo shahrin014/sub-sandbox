@@ -195,10 +195,42 @@ export function exportNonoProfile({ guards, baseProfile = null, profileName = nu
 function denyRuleToSequence(rule) {
   const argv = rule?.argv;
   if (!argv || typeof argv !== "object") return null;
-  if (Array.isArray(argv.exact) && argv.exact.length) return { tokens: argv.exact.map(String) };
-  if (Array.isArray(argv.prefix) && argv.prefix.length) return { tokens: argv.prefix.map(String) };
-  if (Array.isArray(argv.contains) && argv.contains.length) return { tokens: argv.contains.map(String) };
+  for (const key of ["exact", "prefix", "contains"]) {
+    if (Array.isArray(argv[key]) && argv[key].length) return { tokens: argv[key].map(String) };
+  }
   return null;
+}
+
+function guardFromPolicyRule({ name, rule, source, effect, executable, sha256, warnings }) {
+  const isDeny = effect === "deny";
+  const label = isDeny ? "deny" : "allow";
+  if (!rule?.argv) {
+    const fallback = isDeny ? "denying all arguments" : "allowing any arguments";
+    warnings.push(`profile ${source}: command "${name}" ${label} rule without an argv matcher is treated as ${fallback}`);
+    return buildGuard({
+      command: name,
+      segments: [{ type: "any" }],
+      sourcePattern: `${name} *`,
+      source,
+      ...(isDeny ? { executable, sha256, effect: "deny" } : {}),
+    });
+  }
+  try {
+    const segments = matcherToSegments(rule.argv);
+    const patternText = [name, ...quoteTokensForPattern(segments)].join(" ");
+    return buildGuard({
+      command: name,
+      segments,
+      sourcePattern: patternText,
+      source,
+      ...(isDeny ? { effect: "deny" } : {}),
+      executable,
+      sha256,
+    });
+  } catch (e) {
+    warnings.push(`profile ${source}: command "${name}" ${label} rule skipped: ${e.message}`);
+    return null;
+  }
 }
 
 // Extract guards from a nono-shaped profile object: the session
@@ -241,18 +273,8 @@ export function profileToGuards(profile, source) {
         warnings.push(`profile ${source}: command "${name}" uses default allow; its allow rules are redundant and ignored by the plugin (deny rules converted)`);
       }
       for (const rule of sessionPolicy.deny ?? []) {
-        if (!rule?.argv) {
-          warnings.push(`profile ${source}: command "${name}" deny rule without an argv matcher is treated as denying all arguments`);
-          guards.push(buildGuard({ command: name, segments: [{ type: "any" }], sourcePattern: `${name} *`, source, executable, sha256, effect: "deny" }));
-          continue;
-        }
-        try {
-          const segments = matcherToSegments(rule.argv);
-          const patternText = [name, ...quoteTokensForPattern(segments)].join(" ");
-          guards.push(buildGuard({ command: name, segments, sourcePattern: patternText, source, executable, sha256, effect: "deny" }));
-        } catch (e) {
-          warnings.push(`profile ${source}: command "${name}" deny rule skipped: ${e.message}`);
-        }
+        const g = guardFromPolicyRule({ name, rule, source, effect: "deny", executable, sha256, warnings });
+        if (g) guards.push(g);
       }
       continue;
     }
@@ -261,19 +283,8 @@ export function profileToGuards(profile, source) {
     }
     const cmdGuards = [];
     for (const rule of sessionPolicy.allow ?? []) {
-      if (!rule?.argv) {
-        warnings.push(`profile ${source}: command "${name}" allow rule without an argv matcher is treated as allowing any arguments`);
-        cmdGuards.push(buildGuard({ command: name, segments: [{ type: "any" }], sourcePattern: `${name} *`, source }));
-        continue;
-      }
-      try {
-        const segments = matcherToSegments(rule.argv);
-        const patternText = [name, ...quoteTokensForPattern(segments)].join(" ");
-        const g = buildGuard({ command: name, segments, sourcePattern: patternText, source, executable, sha256 });
-        cmdGuards.push(g);
-      } catch (e) {
-        warnings.push(`profile ${source}: command "${name}" allow rule skipped: ${e.message}`);
-      }
+      const g = guardFromPolicyRule({ name, rule, source, effect: "allow", executable, sha256, warnings });
+      if (g) cmdGuards.push(g);
     }
     const denySeqs = [];
     for (const rule of sessionPolicy.deny ?? []) {

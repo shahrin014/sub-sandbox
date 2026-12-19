@@ -35,6 +35,14 @@ test("cli why accepts argv after -- like nono why --command", () => {
   assert.equal(r.code, 0, r.out);
 });
 
+test("cli why combines repeated --guard flags", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-cli-"));
+  const ok = run(["why", "--guard=mycommand * --parameter=value1", "--guard=other * --flag=x", "--command=other --flag=x"], dir);
+  assert.equal(ok.code, 0, ok.out);
+  const bad = run(["why", "--guard=mycommand * --parameter=value1", "--guard=other * --flag=x", "--command=other --flag=y"], dir);
+  assert.equal(bad.code, 1, bad.out);
+});
+
 test("cli export writes a nono profile; cli guards lists compiled guards", () => {
   const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-cli-"));
   const exp = run(["export", "--guard=mycommand * --parameter=value1"], dir);
