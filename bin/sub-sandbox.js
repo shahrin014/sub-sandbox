@@ -3,15 +3,18 @@
 // (guards -> nono profile JSON). Exit codes: 0 allowed, 1 denied, 2 usage/config.
 
 import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { loadGuardConfig } from "../src/config.js";
 import { evaluateCommandString, formatWhy, describeGuard } from "../src/guard.js";
 import { exportNonoProfile } from "../src/nono.js";
+import { defaultReportDir, formatReport, readSessionSummary } from "../src/report.js";
 
 function usage() {
   return `usage:
   sub-sandbox why [--profile=<path>] [--guard=<pattern>]... [--unmatched=allow|deny] [--json] (--command=<cmdline> | -- <argv...>)
   sub-sandbox export [--profile=<path>] [--guard=<pattern>]... [--name=<profile-name>] [--out=<path>]
-  sub-sandbox guards [--profile=<path>] [--guard=<pattern>]...`;
+  sub-sandbox guards [--profile=<path>] [--guard=<pattern>]...
+  sub-sandbox report [--session=<id>] [--latest] [--json] [--dir=<path>]`;
 }
 
 function parseArgs(argv) {
@@ -43,6 +46,20 @@ async function main() {
     return cmd ? 0 : 2;
   }
   const { positional, flags, guardFlags } = parseArgs(rest);
+
+  if (cmd === "report") {
+    const reportDir = typeof flags.dir === "string" ? resolve(process.cwd(), flags.dir) : defaultReportDir(process.env);
+    const sessionID = typeof flags.session === "string" ? flags.session : null;
+    const summary = readSessionSummary({ dir: reportDir, sessionID, latest: !sessionID });
+    if (!summary) {
+      console.error(`sub-sandbox: no session report found in ${reportDir}`);
+      return 1;
+    }
+    if (flags.json === true) console.log(JSON.stringify(summary, null, 2));
+    else console.log(formatReport(summary));
+    return 0;
+  }
+
   const options = {};
   if (flags.profile) options.profile = flags.profile;
   if (guardFlags.length) options.guards = guardFlags;

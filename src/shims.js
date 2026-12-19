@@ -63,7 +63,7 @@ function shimScript({ command, runtime, runner = RUNNER_PATH, configPath }) {
 
 // Create the shim directory and wrappers for every guarded command name.
 // Returns {dir, rootDir, configPath, commandNames, files, runtime, cleanup}.
-export function materializeShims({ guards, unmatched = "allow", cwd = process.cwd(), env = process.env, runtime } = {}) {
+export function materializeShims({ guards, unmatched = "allow", cwd = process.cwd(), env = process.env, runtime, report = null } = {}) {
   const commandNames = [...new Set((guards ?? []).map((g) => g.commandBase).filter((name) => typeof name === "string" && name.length > 0 && !name.includes("/") && name !== "." && name !== ".."))];
   if (!commandNames.length) {
     return { dir: null, rootDir: null, configPath: null, commandNames: [], files: [], runtime: null, cleanup: () => {} };
@@ -73,7 +73,7 @@ export function materializeShims({ guards, unmatched = "allow", cwd = process.cw
   mkdirSync(dir);
   const configPath = join(rootDir, "shim-config.json");
   const resolvedRuntime = runtime ?? resolveRuntimePath(env);
-  const config = { guards, unmatched, cwd, shimDir: dir, command: commandNames };
+  const config = { guards, unmatched, cwd, shimDir: dir, command: commandNames, report };
   writeFileSync(configPath, JSON.stringify(config, null, 2));
 
   const files = [];

@@ -60,6 +60,37 @@ test("fromPermissions supports the V1 permission.bash map form", () => {
   assert.ok(loaded.guards.some((g) => g.sourcePattern === "mycommand * --parameter=value1"));
 });
 
+test("fromPermissions honors OPENCODE_CONFIG_DIR over XDG and HOME", () => {
+  const root = mkdtempSync(join(tmpdir(), "sub-sandbox-cfg-explicit-"));
+  const configDir = join(root, "shared", "opencode");
+  const xdgHome = join(root, "xdg");
+  const home = join(root, "home");
+  mkdirSync(configDir, { recursive: true });
+  mkdirSync(join(xdgHome, "opencode"), { recursive: true });
+  mkdirSync(join(home, ".config", "opencode"), { recursive: true });
+  writeFileSync(join(configDir, "opencode.json"), JSON.stringify({
+    permissions: [{ action: "shell", resource: "mycommand * --parameter=value1", effect: "allow" }],
+  }));
+  writeFileSync(join(xdgHome, "opencode", "opencode.json"), JSON.stringify({
+    permissions: [{ action: "shell", resource: "othercmd * --flag=x", effect: "allow" }],
+  }));
+  const project = join(root, "project");
+  mkdirSync(project, { recursive: true });
+  const loaded = loadGuardConfig({
+    options: {},
+    cwd: project,
+    env: {
+      OPENCODE_CONFIG_DIR: configDir,
+      XDG_CONFIG_HOME: xdgHome,
+      HOME: home,
+      PATH: process.env.PATH,
+    },
+  });
+  const patterns = loaded.guards.map((g) => g.sourcePattern);
+  assert.ok(patterns.includes("mycommand * --parameter=value1"));
+  assert.ok(!patterns.includes("othercmd * --flag=x"));
+});
+
 test("profile file: nono command_policies + x-sub-sandbox guards + unmatched", () => {
   const { project } = tempProject();
   const profilePath = join(project, "profile.json");

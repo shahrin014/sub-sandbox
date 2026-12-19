@@ -8,7 +8,6 @@
 //     tightened into guards (disable with options.fromPermissions: false).
 
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join, parse as parsePath, resolve } from "node:path";
 import {
   compileExplicitGuard,
@@ -18,14 +17,10 @@ import {
 } from "./guard.js";
 import { parseJsonc } from "./jsonc.js";
 import { extensionToGuards, profileToGuards } from "./nono.js";
+import { activeOpenCodeConfigDir } from "./paths.js";
 
 function readJsoncFile(path) {
   return parseJsonc(readFileSync(path, "utf8"), path);
-}
-
-function globalOpencodeConfigDir(env = process.env) {
-  const base = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config");
-  return join(base, "opencode");
 }
 
 // Candidate opencode config files in load order (lowest precedence first):
@@ -39,7 +34,7 @@ function opencodeConfigCandidates(cwd, env = process.env) {
   dirs.push(cur);
   for (const p of parts) { cur = join(cur, p); dirs.push(cur); }
   const files = [];
-  const globalDir = globalOpencodeConfigDir(env);
+  const globalDir = activeOpenCodeConfigDir(env);
   for (const name of ["opencode.json", "opencode.jsonc"]) files.push(join(globalDir, name));
   for (const dir of dirs) {
     files.push(join(dir, "opencode.json"));

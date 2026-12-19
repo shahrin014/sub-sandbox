@@ -4,12 +4,18 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createReporter } from "../../src/report.js";
 
 const bin = resolve("bin/sub-sandbox.js");
 
-function run(args, cwd) {
+function run(args, cwd, env) {
   try {
-    const out = execFileSync(process.execPath, [bin, ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const out = execFileSync(process.execPath, [bin, ...args], {
+      cwd,
+      env: env ? { ...process.env, ...env } : process.env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     return { code: 0, out };
   } catch (e) {
     return { code: e.status ?? 1, out: (e.stdout ?? "").toString() + (e.stderr ?? "").toString() };
@@ -53,6 +59,34 @@ test("cli export writes a nono profile; cli guards lists compiled guards", () =>
   const list = run(["guards", "--guard=mycommand * --parameter=value1"], dir);
   assert.equal(list.code, 0, list.out);
   assert.ok(JSON.parse(list.out).guards.length === 1);
+});
+
+test("cli report reads finalized and live session reports", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-cli-report-"));
+  const reportDir = join(dir, "audit");
+  const reporter = createReporter({ dir: reportDir, enabled: true }, { cwd: dir });
+  reporter.recordDenial({
+    sessionID: "ses_cli_report",
+    layer: "tool.execute.before",
+    command: "mycommand --parameter=evil",
+    cwd: dir,
+    verdict: {
+      status: "denied",
+      reasons: [{ code: "denied_by_guard", message: "matches deny guard" }],
+      subcommands: [{ status: "denied", argv: ["mycommand", "--parameter=evil"], reasons: [{ code: "denied_by_guard", message: "matches deny guard" }] }],
+    },
+  });
+  const live = run(["report", "--session=ses_cli_report", "--json", `--dir=${reportDir}`], dir);
+  assert.equal(live.code, 0, live.out);
+  assert.equal(JSON.parse(live.out).finalized, false);
+
+  reporter.flushSession("ses_cli_report", { finalized: true });
+  const text = run(["report", "--session=ses_cli_report", `--dir=${reportDir}`], dir);
+  assert.equal(text.code, 0, text.out);
+  assert.match(text.out, /session ses_cli_report blocked 1 command/);
+
+  const missing = run(["report", "--session=ses_missing", `--dir=${reportDir}`], dir);
+  assert.equal(missing.code, 1, missing.out);
 });
 
 test("cli why with a profile file", () => {

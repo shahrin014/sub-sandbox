@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin from "../../src/index.js";
@@ -9,7 +9,7 @@ function fakeCtx(overrides = {}) {
   const handlers = { permission: null, toolBefore: null, shellCreate: null, tools: new Map() };
   const ctx = {
     location: { directory: "/tmp" },
-    options: { guards: ["mycommand * --parameter=value1"], fromPermissions: false },
+    options: { guards: ["mycommand * --parameter=value1"], fromPermissions: false, sessionReport: { enabled: false } },
     permission: {
       hook: async (_name, cb) => { handlers.permission = cb; return { dispose: async () => {} }; },
     },
@@ -93,7 +93,7 @@ test("PATH alias injection: v2 shell hook and v1 shell.env prepend the shim dire
 
   const hooks = await plugin.server(
     { directory: "/tmp" },
-    { guards: ["mycommand * --parameter=value1"], fromPermissions: false },
+    { guards: ["mycommand * --parameter=value1"], fromPermissions: false, sessionReport: { enabled: false } },
   );
   const out = { env: { PATH: "/usr/bin" } };
   hooks["shell.env"]({}, out);
@@ -112,7 +112,7 @@ test("shell scripts are not evaluated: bash script.sh passes hooks; the alias PA
     writeFileSync(script, "#!/bin/sh\nmycommand --parameter=evil\n");
     const { ctx, handlers } = fakeCtx({
       location: { directory: dir },
-      options: { guards: ["mycommand * --parameter=value1"], fromPermissions: false },
+      options: { guards: ["mycommand * --parameter=value1"], fromPermissions: false, sessionReport: { enabled: false } },
     });
     const cleanup = await plugin.setup(ctx);
     // The permission layer only sees "bash <script>" — script contents must not be inspected.
@@ -157,7 +157,7 @@ test("sub_sandbox_export_nono emits a nono profile with default deny", async () 
 test("V1 server() hook throws on guard violation (dual API entrypoint)", async () => {
   const hooks = await plugin.server(
     { directory: "/tmp" },
-    { guards: ["mycommand * --parameter=value1"], fromPermissions: false },
+    { guards: ["mycommand * --parameter=value1"], fromPermissions: false, sessionReport: { enabled: false } },
   );
   assert.equal(typeof hooks["tool.execute.before"], "function");
   await assert.rejects(
@@ -207,7 +207,7 @@ test("round trip: exported nono profile re-imported as plugin profile enforces t
   const profilePath = join(dir, "roundtrip.json");
   writeFileSync(profilePath, JSON.stringify(exported));
 
-  const second = fakeCtx({ options: { profile: profilePath, fromPermissions: false } });
+  const second = fakeCtx({ options: { profile: profilePath, fromPermissions: false, sessionReport: { enabled: false } } });
   await plugin.setup(second.ctx);
   const why = second.handlers.tools.get("sub_sandbox_why");
   assert.match((await why.execute({ command: "mycommand --parameter=value1" })).content, /ALLOWED/);
@@ -227,7 +227,7 @@ test("sub_sandbox_guards lists compiled guards and sources", async () => {
 test("V1 host flow: sequential bash calls are policed independently", async () => {
   const hooks = await plugin.server(
     { directory: "/tmp" },
-    { guards: ["mycommand * --parameter=value1"], fromPermissions: false },
+    { guards: ["mycommand * --parameter=value1"], fromPermissions: false, sessionReport: { enabled: false } },
   );
   const before = hooks["tool.execute.before"];
   await before({ tool: "bash" }, { args: { command: "mycommand --parameter=value1" } });
@@ -239,10 +239,129 @@ test("V1 host flow: sequential bash calls are policed independently", async () =
 });
 
 test("misconfiguration fails closed: permission hook denies shell", async () => {
-  const { ctx, handlers } = fakeCtx({ options: { profile: "/nonexistent/profile.json", fromPermissions: false } });
+  const { ctx, handlers } = fakeCtx({ options: { profile: "/nonexistent/profile.json", fromPermissions: false, sessionReport: { enabled: false } } });
   await plugin.setup(ctx);
   const ev = { action: "shell", resources: ["ls"], effect: "ask" };
   await handlers.permission(ev);
   assert.equal(ev.effect, "deny");
   assert.match(ev.message, /misconfigured|invalid/);
+});
+
+test("V2 records blocked commands and finalizes a session report on cleanup", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-report-v2-"));
+  const reportDir = join(dir, "audit");
+  const { ctx, handlers } = fakeCtx({
+    location: { directory: dir },
+    options: {
+      guards: ["mycommand * --parameter=value1"],
+      fromPermissions: false,
+      sessionReport: { enabled: true, dir: reportDir, emit: "file" },
+    },
+  });
+  const cleanup = await plugin.setup(ctx);
+
+  const ev = { action: "shell", resources: ["mycommand --parameter=evil"], effect: "allow", sessionID: "ses_v2_report" };
+  await handlers.permission(ev);
+  assert.equal(ev.effect, "deny");
+  assert.throws(
+    () => handlers.toolBefore({ tool: "shell", sessionID: "ses_v2_report", input: { command: "mycommand --parameter=evil" } }),
+    /sub-sandbox/,
+  );
+  const shellEv = {
+    command: "mycommand --parameter=evil",
+    env: { PATH: "/usr/bin:/bin", OPENCODE_SESSION_ID: "ses_v2_report" },
+  };
+  assert.throws(() => handlers.shellCreate(shellEv), /sub-sandbox/);
+  assert.equal(shellEv.env.SUB_SANDBOX_SESSION_ID, "ses_v2_report");
+
+  await cleanup();
+  const sessionFile = join(reportDir, "ses_v2_report", "session.json");
+  assert.ok(existsSync(sessionFile));
+  const summary = JSON.parse(readFileSync(sessionFile, "utf8"));
+  assert.equal(summary.finalized, true);
+  assert.equal(summary.blockedTotal, 3);
+  assert.equal(summary.commands[0].command, "mycommand");
+  const layers = summary.commands[0].reasons.map((r) => r.layer);
+  assert.ok(layers.includes("permission.evaluate"));
+  assert.ok(layers.includes("tool.execute.before"));
+  assert.ok(layers.includes("shell.create.before"));
+});
+
+test("V2 event stream finalizes session report on session.deleted", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-report-v2-events-"));
+  const reportDir = join(dir, "audit");
+  const queue = [];
+  let wake = null;
+  let closed = false;
+  const push = (value) => {
+    queue.push(value);
+    if (wake) { const resolveWake = wake; wake = null; resolveWake(); }
+  };
+  const close = () => {
+    closed = true;
+    if (wake) { const resolveWake = wake; wake = null; resolveWake(); }
+  };
+  async function* stream() {
+    while (!closed || queue.length) {
+      if (!queue.length) await new Promise((r) => { wake = r; });
+      if (queue.length) yield queue.shift();
+    }
+  }
+  let subscribeOptions = null;
+  const { ctx, handlers } = fakeCtx({
+    location: { directory: dir },
+    options: {
+      guards: ["mycommand * --parameter=value1"],
+      fromPermissions: false,
+      sessionReport: { enabled: true, dir: reportDir, emit: "file" },
+    },
+    event: { subscribe: (options) => { subscribeOptions = options; return stream(); } },
+  });
+  const cleanup = await plugin.setup(ctx);
+  assert.deepEqual(subscribeOptions.types, [
+    "session.execution.succeeded",
+    "session.execution.failed",
+    "session.execution.interrupted",
+    "session.deleted",
+  ]);
+  assert.throws(
+    () => handlers.toolBefore({ tool: "shell", sessionID: "ses_v2_event", input: { command: "mycommand --parameter=evil" } }),
+    /sub-sandbox/,
+  );
+  push({ type: "session.execution.succeeded", data: { sessionID: "ses_v2_event" } });
+  push({ type: "session.deleted", data: { sessionID: "ses_v2_event" } });
+  await new Promise((r) => setTimeout(r, 20));
+  close();
+  const sessionFile = join(reportDir, "ses_v2_event", "session.json");
+  assert.ok(existsSync(sessionFile));
+  assert.equal(JSON.parse(readFileSync(sessionFile, "utf8")).finalized, true);
+  await cleanup();
+});
+
+test("V1 injects session ID into shell env and finalizes report on dispose", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-report-v1-"));
+  const reportDir = join(dir, "audit");
+  const hooks = await plugin.server(
+    { directory: dir },
+    {
+      guards: ["mycommand * --parameter=value1"],
+      fromPermissions: false,
+      sessionReport: { enabled: true, dir: reportDir, emit: "file" },
+    },
+  );
+  const out = { env: { PATH: "/usr/bin" } };
+  hooks["shell.env"]({ sessionID: "ses_v1_report" }, out);
+  assert.equal(out.env.SUB_SANDBOX_SESSION_ID, "ses_v1_report");
+  await assert.rejects(
+    () => hooks["tool.execute.before"]({ tool: "bash", sessionID: "ses_v1_report" }, { args: { command: "mycommand --parameter=evil" } }),
+    /sub-sandbox/,
+  );
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: "ses_v1_report" } } });
+  await hooks.dispose();
+  const sessionFile = join(reportDir, "ses_v1_report", "session.json");
+  assert.ok(existsSync(sessionFile));
+  const summary = JSON.parse(readFileSync(sessionFile, "utf8"));
+  assert.equal(summary.finalized, true);
+  assert.equal(summary.blockedTotal, 1);
+  assert.equal(summary.commands[0].reasons[0].layer, "tool.execute.before");
 });

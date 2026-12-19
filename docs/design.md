@@ -74,7 +74,7 @@ The plugin loads configuration once at startup through the shared `createRuntime
 
 ## Configuration loading
 
-`loadGuardConfig()` in `src/config.js` merges three additive sources.
+`loadGuardConfig()` in `src/config.js` merges three additive sources. Global OpenCode config files come from `activeOpenCodeConfigDir()` in `src/paths.js`, which resolves `OPENCODE_CONFIG_DIR` when set, then `$XDG_CONFIG_HOME/opencode`, then `$HOME/.config/opencode`.
 
 1. Profile files listed in `options.profile`. `profileToGuards()` reads session `invocation_policy` rules into allow and deny guards through `guardFromPolicyRule()`. `extensionToGuards()` reads the `x-sub-sandbox` block. The extension key is stripped again on export.
 2. Plugin option entries in `options.guards`. Entries are guard pattern strings or explicit guard objects.
@@ -348,6 +348,31 @@ The alias intercepts only commands resolved through the injected `PATH`. These c
 - A host that runs the command outside OpenCode hooks or with the plugin disabled.
 
 Run the agent under `nono run` with an exported profile when the command needs kernel-level enforcement against these paths.
+
+## Session reports
+
+The plugin records blocked guarded commands under `<active config dir>/.sub-sandbox/audit/<session-id>/`. The active config directory uses the same resolver as configuration loading: `OPENCODE_CONFIG_DIR`, then `$XDG_CONFIG_HOME/opencode`, then `$HOME/.config/opencode`.
+
+```mermaid
+flowchart LR
+  HOOK["Hook denial"] --> EVENTS["audit-events.ndjson"]
+  ALIAS["bin/shim.js alias denial"] --> EVENTS
+  EVENTS --> SUMMARY["session.json on session deletion or plugin cleanup"]
+  EVENTS --> CLI["sub-sandbox report folds live log"]
+  SUMMARY --> CLI
+  HOOK --> EMIT["optional stderr summary"]
+  EVENTS --> EMIT
+
+  classDef process fill:#dbeafe,stroke:#1d4ed8,stroke-width:1.5px,color:#172554
+  classDef input fill:#fef9c3,stroke:#a16207,stroke-width:1.5px,color:#422006
+  classDef nono fill:#cffafe,stroke:#0e7490,stroke-width:1.5px,color:#083344
+  class HOOK,ALIAS,EMIT process
+  class EVENTS,SUMMARY,CLI input
+```
+
+Hook denials record `permission.evaluate`, `tool.execute.before`, or `shell.create.before`. The PATH alias records `alias` denials from `bin/shim.js` directly into the same append-only JSONL log. Each event includes time, session ID, command, working directory, reason code, reason, and redacted command metadata. Reporting failures log a warning and never alter a guard decision.
+
+V2 subscribes to session execution events and `session.deleted`; V1 handles `session.idle`, idle `session.status`, `session.deleted`, and `dispose`. Finalization writes `session.json` atomically for sessions with denials. `sub-sandbox report` reads finalized `session.json` files and folds `audit-events.ndjson` for live or unfinalized sessions. Options live under `sessionReport`: `enabled`, `dir`, `emit`, `emitOn`, `redactArgs`, and `maxCommandLength`.
 
 ## Export to nono
 

@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { loadPermissions } from "../scenarios/helpers.js";
 import { materializeShims, prependShimToPath } from "../../src/shims.js";
 
-function fixture(permissions, name) {
+function fixture(permissions, name, report = null, extraEnv = {}) {
   const root = mkdtempSync(join(tmpdir(), "sub-sandbox-alias-"));
   const realBin = join(root, "real-bin");
   const scripts = join(root, "scripts");
@@ -27,9 +27,10 @@ function fixture(permissions, name) {
   writeFileSync(stub, `#!/bin/sh\nprintf 'called:%s\\n' "$*" >> ${JSON.stringify(marker)}\nprintf 'ran:%s\\n' "$*"\n`);
   chmodSync(stub, 0o755);
   const { loaded } = loadPermissions(permissions, name);
-  const shims = materializeShims({ guards: loaded.guards, unmatched: loaded.unmatched, cwd: root });
+  const shims = materializeShims({ guards: loaded.guards, unmatched: loaded.unmatched, cwd: root, report });
   const env = {
     ...process.env,
+    ...extraEnv,
     PATH: prependShimToPath(`${realBin}:${process.env.PATH ?? ""}`, shims.dir),
   };
   const writeScript = (fileName, body) => {
@@ -94,6 +95,48 @@ test("allow rule: script invoking wrong value is denied by alias; mandatory valu
     assert.match(moved.stdout, /ran:--parameter=value1/);
   } finally {
     f.cleanup();
+  }
+});
+
+test("alias denial appends a report event with the session ID", () => {
+  const root = mkdtempSync(join(tmpdir(), "sub-sandbox-alias-report-"));
+  const realBin = join(root, "real-bin");
+  const scripts = join(root, "scripts");
+  const reportDir = join(root, "report");
+  mkdirSync(realBin, { recursive: true });
+  mkdirSync(scripts, { recursive: true });
+  const stub = join(realBin, "mycommand");
+  writeFileSync(stub, "#!/bin/sh\nprintf 'ran:%s\\n' \"$*\"\n");
+  chmodSync(stub, 0o755);
+  const { loaded } = loadPermissions([
+    { action: "shell", resource: "mycommand * --parameter=value1", effect: "allow" },
+  ], "alias-report");
+  const shims = materializeShims({
+    guards: loaded.guards,
+    unmatched: loaded.unmatched,
+    cwd: root,
+    report: { enabled: true, dir: reportDir, redactArgs: true, maxCommandLength: 240 },
+  });
+  try {
+    const script = join(scripts, "report.sh");
+    writeFileSync(script, "#!/bin/sh\nmycommand --parameter=evil\n");
+    const env = {
+      ...process.env,
+      SUB_SANDBOX_SESSION_ID: "ses_alias_test",
+      PATH: prependShimToPath(`${realBin}:${process.env.PATH ?? ""}`, shims.dir),
+    };
+    const result = spawnSync("sh", [script], { cwd: root, env, encoding: "utf8", timeout: 30_000 });
+    assert.equal(result.status, 126, result.stderr);
+    const eventFile = join(reportDir, "ses_alias_test", "audit-events.ndjson");
+    assert.ok(existsSync(eventFile));
+    const event = JSON.parse(readFileSync(eventFile, "utf8").trim());
+    assert.equal(event.layer, "alias");
+    assert.equal(event.command, "mycommand");
+    assert.equal(event.sessionID, "ses_alias_test");
+    assert.equal(event.reasonCode, "pattern_mismatch");
+  } finally {
+    shims.cleanup();
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

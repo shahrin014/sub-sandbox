@@ -124,7 +124,7 @@ are registered when the V1 tool helper resolves, and the CLI below covers
 
 ## Configure
 
-Guards come from three additive sources:
+Guards come from three additive sources. Global OpenCode config files are read from `$OPENCODE_CONFIG_DIR` when set, otherwise `$XDG_CONFIG_HOME/opencode`, otherwise `$HOME/.config/opencode`.
 
 ```jsonc
 {
@@ -288,12 +288,39 @@ allow). Nothing ever executes the guarded command — `why` verdicts only.
 sub-sandbox why --profile=<path> [--guard=<pattern>]... [--unmatched=allow|deny] [--json] (--command=<cmdline> | -- <argv...>)
 sub-sandbox export [--profile=<path>] [--guard=<pattern>]... [--name=<profile-name>] [--out=<path>]
 sub-sandbox guards [--profile=<path>] [--guard=<pattern>]...
+sub-sandbox report [--session=<id>] [--latest] [--json] [--dir=<path>]
 ```
 
-Exit codes mirror `nono why`: `0` allowed, `1` denied, `2` usage/config
-error. The CLI loads only `--profile`/`--guard` sources by default; add
-`--from-permissions=true` to also tighten the `opencode.json(c)` in the
-current directory.
+`why` exit codes mirror `nono why`: `0` allowed, `1` denied, `2` usage/config error. `report` exits `0` with a report and `1` when no matching session report exists. The CLI loads only `--profile`/`--guard` sources by default; add `--from-permissions=true` to also tighten the `opencode.json(c)` in the current directory.
+
+## Session reports
+
+The plugin records blocked guarded commands under the active OpenCode config directory:
+
+```text
+<active config dir>/.sub-sandbox/audit/<session-id>/
+  audit-events.ndjson
+  session.json
+```
+
+The active config directory follows `$OPENCODE_CONFIG_DIR`, then `$XDG_CONFIG_HOME/opencode`, then `$HOME/.config/opencode`. `audit-events.ndjson` is append-only and receives hook denials and alias denials from `bin/shim.js` as they occur. `session.json` is written when a session is deleted or the plugin shuts down. V2 listens for `session.execution.succeeded`, `session.execution.failed`, `session.execution.interrupted`, and `session.deleted`; V1 listens for `session.idle`, `session.status` idle, `session.deleted`, and `dispose`.
+
+Reporting is configured in plugin options:
+
+```jsonc
+{
+  "sessionReport": {
+    "enabled": true,
+    "dir": "./.sub-sandbox-reports",
+    "emit": "file",
+    "emitOn": ["session", "shutdown"],
+    "redactArgs": true,
+    "maxCommandLength": 240
+  }
+}
+```
+
+`emit` accepts `file`, `stderr`, or `file+stderr`. `emitOn` accepts `turn`, `session`, and `shutdown`. Common secret-bearing flags, environment assignments, `Authorization` headers, and URL userinfo are redacted by default. Report write failures log a warning and never change a guard decision. Query reports with `sub-sandbox report`; it reads `session.json` for finalized sessions and folds `audit-events.ndjson` for live or unfinalized sessions.
 
 ## Security model and limitations
 
@@ -356,11 +383,13 @@ Layout:
 - `src/guard.js` — pattern compilation, guard evaluation, `why` rendering
 - `src/nono.js` — guard ↔ nono profile translation both ways
 - `src/config.js` — loading guards from options, profiles, and OpenCode permissions
+- `src/paths.js` — active OpenCode config directory resolution
+- `src/report.js` — session denial event log and report summaries
 - `src/jsonc.js` — JSONC parser for `opencode.json(c)` / profiles
 - `src/index.js` — the OpenCode plugin (V2 `setup` + V1 `server` hooks/tools)
 - `src/shims.js` — PATH alias/shim directory generation (standard shell-script guard)
 - `bin/shim.js` — the alias runner: checks guards, then invokes the intended binary
-- `bin/sub-sandbox.js` — the `why`/`export`/`guards` CLI
+- `bin/sub-sandbox.js` — the `why`/`export`/`guards`/`report` CLI
 - `test/unit/` — core guard/shell/nono/config tests
 - `test/integration/` — plugin-host, alias/shim script execution, CLI, and
   gated real-binary tests

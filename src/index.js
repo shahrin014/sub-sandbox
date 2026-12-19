@@ -26,6 +26,7 @@
 import { loadGuardConfig } from "./config.js";
 import { describeGuard, evaluateCommandString, formatWhy } from "./guard.js";
 import { exportNonoProfile } from "./nono.js";
+import { createReporter } from "./report.js";
 import { materializeShims, prependShimToPath } from "./shims.js";
 
 const PLUGIN_ID = "sub-sandbox";
@@ -37,8 +38,8 @@ function verdictMessage(verdict) {
   return `[sub-sandbox] denied (${code}): ${msg}`;
 }
 
-function buildState(options, cwd) {
-  const loaded = loadGuardConfig({ options: options ?? {}, cwd });
+function buildState(options, cwd, env = process.env) {
+  const loaded = loadGuardConfig({ options: options ?? {}, cwd, env });
   const broken = loaded.errors.length > 0;
   if (broken) {
     console.error(`[sub-sandbox] misconfigured, denying shell commands: ${loaded.errors.join("; ")}`);
@@ -47,9 +48,11 @@ function buildState(options, cwd) {
   return { ...loaded, broken, cwd };
 }
 
-function createRuntime(options, cwd) {
-  const state = buildState(options, cwd);
-  state.shims = materializeShims({ guards: state.guards, unmatched: state.unmatched, cwd });
+function createRuntime(options, cwd, env = process.env) {
+  const state = buildState(options, cwd, env);
+  const report = createReporter(options?.sessionReport, { env, cwd });
+  state.report = report;
+  state.shims = materializeShims({ guards: state.guards, unmatched: state.unmatched, cwd, env, report: report.shimConfig });
   return { state, evaluate: makeEvaluator(state) };
 }
 
@@ -66,14 +69,54 @@ function makeEvaluator(state) {
   };
 }
 
-function injectShimPath(container, shimDir) {
+function injectShimEnv(container, shimDir, sessionID) {
   if (!container) return;
   if (!container.env || typeof container.env !== "object") container.env = {};
   container.env.PATH = prependShimToPath(container.env.PATH ?? process.env.PATH ?? "", shimDir);
+  if (typeof sessionID === "string" && sessionID) container.env.SUB_SANDBOX_SESSION_ID = sessionID;
 }
 
-function throwIfDenied(verdict) {
-  if (verdict.status === "denied") throw new Error(verdictMessage(verdict));
+function sessionIDFromEvent(event) {
+  const data = event?.data ?? event?.properties ?? {};
+  return data?.sessionID ?? data?.sessionId ?? event?.sessionID ?? event?.properties?.sessionID ?? null;
+}
+
+function sessionIDFromShellEvent(event) {
+  return event?.sessionID ?? event?.env?.OPENCODE_SESSION_ID ?? event?.env?.SUB_SANDBOX_SESSION_ID ?? null;
+}
+
+function handleSessionEvent(report, type, sessionID) {
+  if (!report || !sessionID) return;
+  if (type === "session.deleted") {
+    report.flushSession(sessionID, { finalized: true, emitKind: "session" });
+    return;
+  }
+  if (
+    type === "session.idle" ||
+    type === "session.status" ||
+    type === "session.execution.succeeded" ||
+    type === "session.execution.failed" ||
+    type === "session.execution.interrupted"
+  ) {
+    report.flushSession(sessionID, { finalized: false, emitKind: "turn" });
+  }
+}
+
+function recordDenied(verdict, report, details) {
+  if (verdict.status !== "denied") return false;
+  report?.recordDenial({ verdict, ...details });
+  return true;
+}
+
+function denyOrThrow(verdict, report, details) {
+  if (!recordDenied(verdict, report, details)) return;
+  throw new Error(verdictMessage(verdict));
+}
+
+async function finalizeRuntime(state, eventAbort = null) {
+  eventAbort?.abort();
+  await state.report.flushAll({ finalized: true, emitKind: "shutdown" });
+  state.shims.cleanup();
 }
 
 function whyContent(evaluate, command, json) {
@@ -120,7 +163,7 @@ async function setupV2(ctx) {
       for (const resource of event.resources ?? []) {
         if (typeof resource !== "string") continue;
         const verdict = evaluate(resource);
-        if (verdict.status === "denied") {
+        if (recordDenied(verdict, state.report, { sessionID: event.sessionID, layer: "permission.evaluate", command: resource, cwd: state.cwd })) {
           event.effect = "deny";
           event.message = verdictMessage(verdict);
           return;
@@ -137,7 +180,7 @@ async function setupV2(ctx) {
       const input = event.input && typeof event.input === "object" ? event.input : {};
       const cmd = input.command ?? input.cmd;
       if (typeof cmd !== "string") return;
-      throwIfDenied(evaluate(cmd));
+      denyOrThrow(evaluate(cmd), state.report, { sessionID: event.sessionID, layer: "tool.execute.before", command: cmd, cwd: state.cwd });
     });
   } catch (e) {
     console.error(`[sub-sandbox] could not register tool hook: ${e.message}`);
@@ -150,10 +193,11 @@ async function setupV2(ctx) {
   // commands called from inside shell scripts hit the guard wrapper.
   try {
     await ctx.shell.hook("create.before", (event) => {
-      if (event && state.shims.dir) injectShimPath(event, state.shims.dir);
+      const sessionID = sessionIDFromShellEvent(event);
+      if (event && state.shims.dir) injectShimEnv(event, state.shims.dir, sessionID);
       const cmd = event?.command;
       if (typeof cmd !== "string" || !cmd) return;
-      throwIfDenied(evaluate(cmd));
+      denyOrThrow(evaluate(cmd), state.report, { sessionID, layer: "shell.create.before", command: cmd, cwd: state.cwd });
     });
   } catch (e) {
     console.error(`[sub-sandbox] could not register shell hook: ${e.message}`);
@@ -199,7 +243,27 @@ async function setupV2(ctx) {
     console.error(`[sub-sandbox] could not register tools: ${e.message}`);
   }
 
-  return () => state.shims.cleanup();
+  let eventAbort = null;
+  if (ctx.event && typeof ctx.event.subscribe === "function") {
+    const controller = new AbortController();
+    eventAbort = controller;
+    void (async () => {
+      try {
+        const stream = ctx.event.subscribe({
+          types: ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.deleted"],
+          signal: controller.signal,
+        });
+        for await (const event of stream) {
+          if (!event || typeof event.type !== "string") continue;
+          handleSessionEvent(state.report, event.type, sessionIDFromEvent(event));
+        }
+      } catch (e) {
+        if (!controller.signal.aborted) console.error(`[sub-sandbox] session event stream error: ${e.message}`);
+      }
+    })();
+  }
+
+  return () => finalizeRuntime(state, eventAbort);
 }
 
 async function serverV1(input, options) {
@@ -213,16 +277,23 @@ async function serverV1(input, options) {
       if (toolId !== "bash" && toolId !== "shell") return;
       const cmd = output?.args?.command ?? output?.args?.cmd;
       if (typeof cmd !== "string") return;
-      throwIfDenied(evaluate(cmd));
+      denyOrThrow(evaluate(cmd), state.report, { sessionID: toolInput?.sessionID, layer: "tool.execute.before", command: cmd, cwd: state.cwd });
     },
     // PATH alias injection so commands invoked inside shell scripts hit the
     // guard wrapper instead of the raw binary.
     "shell.env": (input, output) => {
-      injectShimPath(output, state.shims.dir);
+      injectShimEnv(output, state.shims.dir, input?.sessionID);
     },
-    dispose: async () => {
-      state.shims.cleanup();
+    event: async (payload) => {
+      const event = payload?.event;
+      if (!event || typeof event.type !== "string") return;
+      if (event.type === "session.status") {
+        const status = event.properties?.status;
+        if (!(status === "idle" || status?.type === "idle")) return;
+      }
+      handleSessionEvent(state.report, event.type, sessionIDFromEvent(event));
     },
+    dispose: () => finalizeRuntime(state),
   };
 
   // Best-effort V1 custom tools (the helper module is host-provided in
