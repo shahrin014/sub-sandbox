@@ -6,12 +6,15 @@ import { join } from "node:path";
 import plugin from "../../src/index.js";
 
 function fakeCtx(overrides = {}) {
-  const handlers = { permission: null, toolBefore: null, tools: new Map() };
+  const handlers = { permission: null, toolBefore: null, shellCreate: null, tools: new Map() };
   const ctx = {
     location: { directory: "/tmp" },
     options: { guards: ["mycommand * --parameter=value1"], fromPermissions: false },
     permission: {
       hook: async (_name, cb) => { handlers.permission = cb; return { dispose: async () => {} }; },
+    },
+    shell: {
+      hook: async (_name, cb) => { handlers.shellCreate = cb; return { dispose: async () => {} }; },
     },
     tool: {
       hook: async (_name, cb) => { handlers.toolBefore = cb; return { dispose: async () => {} }; },
@@ -61,6 +64,19 @@ test("tool.execute.before throws on guard violation (second layer)", async () =>
   );
   handlers.toolBefore({ tool: "shell", input: { command: "mycommand --parameter=value1" } });
   handlers.toolBefore({ tool: "read", input: { command: "mycommand --parameter=evil" } });
+});
+
+test("shell.create.before throws on violation (covers direct session-shell calls)", async () => {
+  const { ctx, handlers } = fakeCtx();
+  await plugin.setup(ctx);
+  assert.equal(typeof handlers.shellCreate, "function");
+  assert.throws(
+    () => handlers.shellCreate({ command: "mycommand --parameter=evil" }),
+    /sub-sandbox/,
+  );
+  handlers.shellCreate({ command: "mycommand --parameter=value1" });
+  handlers.shellCreate({ command: "" });
+  handlers.shellCreate({});
 });
 
 test("sub_sandbox_why reports denied without executing", async () => {

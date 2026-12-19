@@ -542,6 +542,17 @@ export function unwrapOnce(tokens) {
       if (tokens.length < 2) return null;
       return { tokens: tokens.slice(1), via: "busybox", envAssigns };
     }
+    case "rtk": {
+      // RTK (token-saving command proxy) rewrites e.g. `git status` to
+      // `rtk git status`; its OpenCode plugin does this in the same
+      // tool.execute.before hook we enforce in, so when RTK loads first we
+      // would otherwise see argv0="rtk" and miss the wrapped command.
+      // Skip RTK global flags and an optional `proxy` passthrough token.
+      skipFlags({ valueFlags: new Set() });
+      if (i < tokens.length && tokenText(tokens[i]) === "proxy") i++;
+      if (i >= tokens.length) return null;
+      return { tokens: tokens.slice(i), via: "rtk", envAssigns };
+    }
     default:
       return null;
   }

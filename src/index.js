@@ -120,6 +120,20 @@ async function setupV2(ctx) {
     console.error(`[sub-sandbox] could not register tool hook: ${e.message}`);
   }
 
+  // Third layer: shell creation. Direct session-shell calls
+  // (POST /api/session/{id}/shell) bypass permission and tool hooks on V2
+  // but still pass through shell creation, so a throw here blocks them.
+  try {
+    await ctx.shell.hook("create.before", (event) => {
+      const cmd = event?.command;
+      if (typeof cmd !== "string" || !cmd) return;
+      const verdict = evaluate(cmd);
+      if (verdict.status === "denied") throw new Error(verdictMessage(verdict));
+    });
+  } catch (e) {
+    console.error(`[sub-sandbox] could not register shell hook: ${e.message}`);
+  }
+
   try {
     await ctx.tool.transform((editor) => {
       editor.add({

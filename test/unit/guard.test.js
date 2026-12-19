@@ -71,6 +71,15 @@ test("busybox, container exec, ssh and env -S payloads cannot bypass", () => {
   assert.equal(ev("if true; then mycommand --parameter=evil; fi").status, "denied");
 });
 
+test("rtk-wrapped invocations cannot bypass (RTK rewrite plugin compatibility)", () => {
+  assert.equal(ev("rtk mycommand --parameter=evil").status, "denied");
+  assert.equal(ev("rtk mycommand --parameter=value1").status, "allowed");
+  assert.equal(ev("rtk --ultra-compact mycommand --parameter=evil").status, "denied");
+  assert.equal(ev("rtk proxy mycommand --parameter=evil").status, "denied");
+  assert.equal(ev("/usr/local/bin/rtk mycommand --parameter=evil").status, "denied");
+  assert.equal(ev("rtk read somefile").status, "unguarded");
+});
+
 test("dynamic arguments to a guarded command are denied", () => {
   assert.equal(ev("mycommand $FILE --parameter=value1").status, "denied");
   assert.equal(ev("mycommand --parameter=$VALUE").status, "denied");

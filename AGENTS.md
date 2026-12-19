@@ -1,0 +1,55 @@
+# AGENTS.md
+
+sub-sandbox is an OpenCode plugin (compatible with OpenCode v1 and v2, one
+entrypoint in `src/index.js`) that compiles shell permission globs into
+strict CLI guards and exports them as nono profiles. Zero runtime
+dependencies; plain JS ESM; Node ≥ 18 for tests/CLI.
+
+## Testing — read this first
+
+- **Core unit tests are the default gate.** Run `npm test` (alias:
+  `npm run test:unit`) before committing. These live in `test/unit/` and
+  must always pass: shell parsing, guard compilation/evaluation, nono
+  export/import, config loading, JSONC.
+- **Only run integration tests in environments that permit it.**
+  `test/integration/` contains host-simulation and CLI-subprocess tests
+  plus gated real-binary suites (`NONO_BIN=…`, `OPENCODE_BIN=…`,
+  `RTK_PLUGIN_PATH=…`) that boot real `opencode serve` / `nono`
+  processes. Run `npm run test:integration` only where spawning server
+  processes and loopback HTTP is actually permitted and those binaries
+  exist. In restricted sandboxes the process spawner/server may be
+  killed mid-run (observed: harness daemon terminates the command) —
+  do not retry booting real binaries there; rely on the unit tests and
+  the host-simulation tests in `test/integration/plugin.test.js`
+  (which may be run selectively with `node --test` on that one file
+  when subprocess spawning is allowed). The gated suites skip cleanly
+  when their env vars are unset — never remove the gates.
+
+## Compatibility rules (v1 + v2)
+
+- One default export: `{ id, setup }` for v2 plus `server` for v1.
+  `Plugin.define` is the identity function — do not add a runtime
+  dependency on `@opencode/plugin`.
+- v2 enforcement layers, all registered in `setup`: `permission.evaluate`
+  (deny cannot be approved past), `tool.execute.before` (shell tool raw
+  input), `shell.create.before` (covers direct session-shell calls,
+  which bypass the other two on v2). Keep all three.
+- v1 enforcement: `server(input, options)` returning
+  `tool.execute.before` only (full args are available there; there is
+  no permission-evaluate equivalent). Custom tools on v1 are
+  best-effort via a dynamic, guarded import of `@opencode-ai/plugin` —
+  never make enforcement depend on it.
+- Keep `main` and `exports["."]` in package.json pointing at
+  `src/index.js` (v1 package loading uses `main`).
+- Command-rewriting plugins (e.g. RTK, which rewrites to bare
+  `rtk <cmd>` in the same hook) may load before us: keep transparent
+  wrappers (`rtk`, `env`, `sudo`, `timeout`, …) unwrapped in
+  `src/shell.js` so wrapped invocations stay guarded.
+
+## Conventions
+
+- Fail closed: misconfiguration denies shell commands rather than
+  running unguarded; parse failures mentioning a guarded command deny.
+- Non-goals stay non-goals: no tests/docs beyond what the task asks,
+  no new runtime dependencies.
+- `npm test` must stay green with no network and no binaries installed.

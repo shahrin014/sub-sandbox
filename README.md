@@ -276,12 +276,13 @@ current directory.
 ## Development
 
 ```console
-npm test               # unit + integration (no dependencies, no network)
-npm run test:unit
-npm run test:integration
+npm test               # core unit tests — the default gate (no network, no binaries)
+npm run test:integration   # only in environments that permit spawning servers/subprocesses
 ```
 
-Tests are split by level:
+Tests are split by level. Integration suites boot real binaries and
+must only be run where the environment permits spawning servers (see
+AGENTS.md); they skip cleanly when their binaries are not configured:
 
 - `test/unit/` — core features in isolation: shell parsing, guard
   compilation/evaluation (Features 1–2), nono export/import translation

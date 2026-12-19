@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "OpenCode plugin that compiles shell permission globs into strict CLI guards and exports them as nono profiles",
   "type": "module",
+  "main": "./src/index.js",
   "license": "MIT",
   "exports": {
     ".": "./src/index.js"
@@ -19,7 +20,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "node --test test/unit/*.test.js test/integration/*.test.js",
+    "test": "node --test test/unit/*.test.js",
     "test:unit": "node --test test/unit/*.test.js",
     "test:integration": "node --test test/integration/*.test.js"
   }
