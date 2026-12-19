@@ -40,9 +40,11 @@ flowchart LR
   EVAL --> V1T["V1 tool.execute.before"]
   EVAL --> CLI["sub-sandbox why"]
   EVAL --> TOOLS["sub_sandbox_why tool"]
+  EVAL --> CORE["evaluateGuardTokens() shared guard core"]
 
   SHIMS --> PATH["Shim directory prepended to PATH"]
   SHIMS --> ARGV["bin/shim.js evaluateArgv() at call time"]
+  ARGV --> CORE
 
   EXPORT --> NONO["nono profile command_policies"]
 
@@ -52,7 +54,7 @@ flowchart LR
   classDef nono fill:#cffafe,stroke:#0e7490,stroke-width:1.5px,color:#083344
 
   class PERM,OPTS,PROFILE,EXT input
-  class LOAD,STATE,EVAL,V2P,V2T,V2S,V1T,CLI,TOOLS process
+  class LOAD,STATE,EVAL,V2P,V2T,V2S,V1T,CLI,TOOLS,CORE process
   class SHIMS,PATH,ARGV alias
   class EXPORT,NONO nono
 
@@ -331,7 +333,7 @@ The runner also handles these details.
 The alias intercepts only commands resolved through the injected `PATH`. These cases bypass it.
 
 - A script that calls an absolute path such as `/usr/bin/mycommand`. The direct command string parser still catches that path when it appears on a guarded shell tool call, `!` line, or nested shell payload, but a script file's contents are not inspected.
-- A script or child process that overwrites `PATH` or clears the environment with `env -i`. The alias directory is no longer in the search path.
+- A script or child process that overwrites `PATH` or clears the environment with `env -i`. The alias directory is absent from the search path.
 - A process that executes a binary without a shell `PATH` lookup, such as a program that calls `execve` with a fixed path.
 - A command with no guard under `unmatched: "allow"`. Nothing wraps that name.
 - A host that runs the command outside OpenCode hooks or with the plugin disabled.
@@ -354,7 +356,7 @@ flowchart LR
   OUT --> RUN["nono run --profile"]
   RUN --> KERNEL["Kernel sandbox and command policy"]
 
-  PROFILE["Authored nono profile"] --> IMPORT["profileToGuards() and extensionToGuards()"]
+  PROFILE["Authored nono profile"] --> IMPORT["profileToGuards() via guardFromPolicyRule() and extensionToGuards()"]
   IMPORT --> G
 
   classDef input fill:#fef9c3,stroke:#a16207,stroke-width:1.5px,color:#422006
