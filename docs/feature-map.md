@@ -1,6 +1,6 @@
 # sub-sandbox feature map
 
-This document maps each feature to its source, entry points, tests, and call paths. It is a reference index. See [design.md](design.md) for the explanation and diagrams.
+This document maps each feature to its source, entry points, tests, and call paths. It is a reference index. See [design.md](design.md) for the explanation, diagrams, and diagram color palette.
 
 ## Feature to code map
 
@@ -67,6 +67,22 @@ flowchart TB
   CLI --> GUARD
   CLI --> NONO
   TOOLS --> INDEX
+
+  classDef input fill:#fef9c3,stroke:#a16207,stroke-width:1.5px,color:#422006
+  classDef process fill:#dbeafe,stroke:#1d4ed8,stroke-width:1.5px,color:#172554
+  classDef alias fill:#f3e8ff,stroke:#6b21a8,stroke-width:1.5px,color:#2e1065
+  classDef nono fill:#cffafe,stroke:#0e7490,stroke-width:1.5px,color:#083344
+
+  class CONFIG,JSONC input
+  class GUARD,SHELL,INDEX,CLI,TOOLS process
+  class SHIMS,RUNNER alias
+  class NONO nono
+
+  style Core fill:#eff6ff,stroke:#1d4ed8,color:#172554
+  style Config fill:#fefce8,stroke:#a16207,color:#422006
+  style Host fill:#eff6ff,stroke:#1d4ed8,color:#172554
+  style Alias fill:#faf5ff,stroke:#6b21a8,color:#2e1065
+  style Interfaces fill:#f8fafc,stroke:#475569,color:#0f172a
 ```
 
 ## Call paths and coverage

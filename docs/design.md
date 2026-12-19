@@ -10,6 +10,8 @@ A guard is a compiled allow or deny rule for one command. A guard declares order
 
 A verdict has one of three statuses. `allowed` means at least one guard matched and every check passed. `denied` means a guard check failed or the configuration is broken. `unguarded` means no guard covers the command and unmatched behavior allows it.
 
+Diagram colors follow one palette. Yellow marks configuration and inputs. Blue marks host and guard processing. Orange marks decision nodes. Green marks allowed execution. Red marks denied outcomes. Gray marks unguarded or out-of-coverage paths. Purple marks PATH alias components. Cyan marks nono and kernel policy.
+
 ## System overview
 
 ```mermaid
@@ -43,6 +45,18 @@ flowchart LR
   SHIMS --> ARGV["bin/shim.js evaluateArgv() at call time"]
 
   EXPORT --> NONO["nono profile command_policies"]
+
+  classDef input fill:#fef9c3,stroke:#a16207,stroke-width:1.5px,color:#422006
+  classDef process fill:#dbeafe,stroke:#1d4ed8,stroke-width:1.5px,color:#172554
+  classDef alias fill:#f3e8ff,stroke:#6b21a8,stroke-width:1.5px,color:#2e1065
+  classDef nono fill:#cffafe,stroke:#0e7490,stroke-width:1.5px,color:#083344
+
+  class PERM,OPTS,PROFILE,EXT input
+  class LOAD,STATE,EVAL,V2P,V2T,V2S,V1T,CLI,TOOLS process
+  class SHIMS,PATH,ARGV alias
+  class EXPORT,NONO nono
+
+  style Inputs fill:#fffbeb,stroke:#a16207,color:#422006
 ```
 
 The plugin loads configuration once at startup. Each hook and tool call evaluates against the same compiled guard array. The alias runner reads a serialized copy of that state from its temporary config file.
@@ -91,6 +105,20 @@ flowchart TD
   HASALLOW -->|"yes"| CHECKS["Segments, required flags, deny rules, executable pin"]
   CHECKS -->|"all pass"| ALLOW["ALLOWED"]
   CHECKS -->|"any failure"| DENY
+
+  classDef input fill:#fef9c3,stroke:#a16207,stroke-width:1.5px,color:#422006
+  classDef process fill:#dbeafe,stroke:#1d4ed8,stroke-width:1.5px,color:#172554
+  classDef decision fill:#ffedd5,stroke:#c2410c,stroke-width:1.5px,color:#431407
+  classDef allow fill:#dcfce7,stroke:#166534,stroke-width:1.5px,color:#052e16
+  classDef deny fill:#fee2e2,stroke:#991b1b,stroke-width:1.5px,color:#450a0a
+  classDef unguarded fill:#f1f5f9,stroke:#475569,stroke-width:1.5px,color:#0f172a
+
+  class IN input
+  class PARSE,SUBS,UNWRAP,RECURSE,CHECKS process
+  class CLASSIFY,MENTION,SOURCE,DENYGUARD,HASALLOW,UNMATCHED decision
+  class ALLOW allow
+  class DENY deny
+  class UNGUARDED unguarded
 ```
 
 The status combines subcommand verdicts. One denied subcommand makes the whole command line denied. Otherwise any guarded subcommand makes the line allowed. A line with no guarded subcommand is unguarded.
@@ -128,13 +156,26 @@ The tool layer runs next. `tool.execute.before` sees the raw shell tool input an
 The shell creation layer runs last. `shell.create.before` covers direct session-shell calls that bypass the other two hooks on V2. It also prepends the shim directory to `event.env.PATH` for every shell it creates.
 
 ```mermaid
+%%{init: {"themeVariables": {"noteBkgColor": "#fef9c3", "noteBorderColor": "#a16207", "noteTextColor": "#422006"}}}%%
 sequenceDiagram
-    actor Agent
-    participant OC as OpenCode
-    participant SB as sub-sandbox
-    participant SH as Shell process
-    participant Alias as PATH wrapper
-    participant Bin as Real binary
+    box rgb(241,245,249) Caller
+        actor Agent
+    end
+    box rgb(219,234,254) OpenCode host
+        participant OC as OpenCode
+    end
+    box rgb(224,231,255) sub-sandbox plugin
+        participant SB as sub-sandbox
+    end
+    box rgb(248,250,252) Shell
+        participant SH as Shell process
+    end
+    box rgb(243,232,255) PATH alias
+        participant Alias as PATH wrapper
+    end
+    box rgb(220,252,231) Intended binary
+        participant Bin as Real binary
+    end
 
     Agent->>OC: shell tool call
     OC->>SB: permission.evaluate
@@ -165,11 +206,20 @@ sequenceDiagram
 A `!` command in an OpenCode session is a direct session-shell call. In the V2 API it arrives through the session shell endpoint, for example `POST /api/session/{id}/shell`. This path bypasses `permission.evaluate` and `tool.execute.before`, so `shell.create.before` is the enforcement point. It evaluates the command string and injects the alias `PATH` before OpenCode spawns the shell.
 
 ```mermaid
+%%{init: {"themeVariables": {"noteBkgColor": "#fef9c3", "noteBorderColor": "#a16207", "noteTextColor": "#422006"}}}%%
 sequenceDiagram
-    actor User
-    participant SESSION as OpenCode session shell
-    participant SB as sub-sandbox
-    participant SH as Shell process
+    box rgb(241,245,249) Caller
+        actor User
+    end
+    box rgb(219,234,254) OpenCode host
+        participant SESSION as OpenCode session shell
+    end
+    box rgb(224,231,255) sub-sandbox plugin
+        participant SB as sub-sandbox
+    end
+    box rgb(248,250,252) Shell
+        participant SH as Shell process
+    end
 
     User->>SESSION: ! mycommand --parameter=evil
     Note over SESSION,SB: V2 direct session-shell call bypasses permission and tool hooks
@@ -197,6 +247,16 @@ flowchart LR
   BEFORE -->|"denied"| BLOCK["throw Error"]
   BEFORE -->|"allowed or unguarded"| ENV["shell.env injects shim directory into PATH"]
   ENV --> RUN["Shell process"]
+
+  classDef input fill:#fef9c3,stroke:#a16207,stroke-width:1.5px,color:#422006
+  classDef process fill:#dbeafe,stroke:#1d4ed8,stroke-width:1.5px,color:#172554
+  classDef deny fill:#fee2e2,stroke:#991b1b,stroke-width:1.5px,color:#450a0a
+  classDef alias fill:#f3e8ff,stroke:#6b21a8,stroke-width:1.5px,color:#2e1065
+
+  class CALL input
+  class BEFORE,RUN process
+  class BLOCK deny
+  class ENV alias
 ```
 
 ## Denied commands inside shell scripts
@@ -213,15 +273,30 @@ exec '<runtime>' '<repo>/bin/shim.js' '<configPath>' '<command>' "$@"
 `bin/shim.js` reads the serialized guard config and evaluates the final argv with `evaluateArgv()` in `src/guard.js`. That engine uses the same deny-first order and the same guard checks as `evaluateCommandString()`.
 
 ```mermaid
+%%{init: {"themeVariables": {"noteBkgColor": "#fef9c3", "noteBorderColor": "#a16207", "noteTextColor": "#422006"}}}%%
 sequenceDiagram
-    actor Agent
-    participant OC as OpenCode
-    participant SB as sub-sandbox
-    participant SH as sh process
-    participant SCRIPT as evil.sh
-    participant WRAP as PATH wrapper
-    participant RUNNER as bin/shim.js
-    participant BIN as Real mycommand
+    box rgb(241,245,249) Caller
+        actor Agent
+    end
+    box rgb(219,234,254) OpenCode host
+        participant OC as OpenCode
+    end
+    box rgb(224,231,255) sub-sandbox plugin
+        participant SB as sub-sandbox
+    end
+    box rgb(248,250,252) Shell
+        participant SH as sh process
+    end
+    box rgb(254,249,195) Script file
+        participant SCRIPT as evil.sh
+    end
+    box rgb(243,232,255) PATH alias
+        participant WRAP as PATH wrapper
+        participant RUNNER as bin/shim.js
+    end
+    box rgb(220,252,231) Intended binary
+        participant BIN as Real mycommand
+    end
 
     Agent->>OC: bash evil.sh
     OC->>SB: hooks see only "bash evil.sh"
@@ -281,6 +356,16 @@ flowchart LR
 
   PROFILE["Authored nono profile"] --> IMPORT["profileToGuards() and extensionToGuards()"]
   IMPORT --> G
+
+  classDef input fill:#fef9c3,stroke:#a16207,stroke-width:1.5px,color:#422006
+  classDef process fill:#dbeafe,stroke:#1d4ed8,stroke-width:1.5px,color:#172554
+  classDef nono fill:#cffafe,stroke:#0e7490,stroke-width:1.5px,color:#083344
+
+  class BASE,PROFILE input
+  class G,EXP,IMPORT process
+  class OUT,VALIDATE,RUN,KERNEL nono
+
+  style Plugin fill:#eff6ff,stroke:#1d4ed8,color:#172554
 ```
 
 nono argv matchers are single literal sequences: `exact`, `prefix`, or `contains`. They cannot express a middle `*`, a glob inside a token, duplicate or abbreviated flag checks, or end position. `guardToMatcher()` picks a sound approximation for each guard, preferring a literal run that carries a mandatory `--flag=value` token. Every dropped constraint is recorded in the rule `reason` and in export notes on stderr or through `withNotes`. The plugin guard remains the exact enforcement point. The exported profile adds defense in depth under `nono run`, and the command `sandbox` and `can_use` sections still govern what a command may do.
@@ -309,6 +394,18 @@ flowchart TB
     HOSTEXEC["Host exec outside OpenCode, such as a rogue MCP server"]
     SUBPROC["Guarded command's own subprocesses"]
   end
+
+  classDef process fill:#dbeafe,stroke:#1d4ed8,stroke-width:1.5px,color:#172554
+  classDef nono fill:#cffafe,stroke:#0e7490,stroke-width:1.5px,color:#083344
+  classDef outside fill:#ffffff,stroke:#475569,stroke-width:1.5px,stroke-dasharray:5 5,color:#0f172a
+
+  class SHELLTOOL,BANG,SCRIPTALIAS process
+  class FSPOLICY,CMDSANDBOX,EXPORTED nono
+  class DISABLED,BYPASS,HOSTEXEC,SUBPROC outside
+
+  style PluginCoverage fill:#eff6ff,stroke:#1d4ed8,color:#172554
+  style NonoCoverage fill:#ecfeff,stroke:#0e7490,color:#083344
+  style Outside fill:#f8fafc,stroke:#475569,stroke-dasharray:5 5,color:#0f172a
 ```
 
 A guarded command's own subprocesses need nono command policy or `denyTokens` and `denyFlags` when a flag hands work to another program. Removing or disabling the plugin removes the guard. Treat plugin and configuration changes as policy changes.
