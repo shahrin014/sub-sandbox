@@ -8,7 +8,7 @@ This document maps each feature to its source, entry points, tests, and call pat
 |---|---|---|---|
 | Guard compilation, pattern segments, required flags, deny rules | `src/guard.js`: `compilePatternGuard()`, `compileExplicitGuard()`, `buildGuard()`, `deriveRequiredFlags()` | Config loading, CLI, profile import | `test/unit/guard.test.js` |
 | Shell scanner, wrappers, compound commands, exec forms, dynamic tokens | `src/shell.js`: `parseShell()`, `resolveSimpleCommand()`, `classifyExec()`, `normalizeCommandPath()` | `evaluateCommandString()` | `test/unit/shell.test.js` |
-| Command string evaluation and `why` rendering | `src/guard.js`: `evaluateCommandString()`, `evaluateArgv()`, `formatWhy()`, `describeGuard()` | Hooks, CLI `why`, `sub_sandbox_why` | `test/unit/guard.test.js`, `test/unit/shims.test.js` |
+| Command string evaluation and `why` rendering | `src/guard.js`: `evaluateCommandString()`, `evaluateArgv()`, `formatWhy()`, `describeGuard()`. Both entry points share `evaluateGuardTokens()`. | Hooks, CLI `why`, `sub_sandbox_why`, alias runner | `test/unit/guard.test.js`, `test/unit/shims.test.js` |
 | OpenCode 2.x enforcement layers | `src/index.js`: `setupV2()` | `permission.evaluate`, `tool.execute.before`, `shell.create.before` | `test/integration/plugin.test.js` |
 | OpenCode 1.x compatibility | `src/index.js`: `serverV1()` | `tool.execute.before`, `shell.env`, optional `sub_sandbox_*` tools | `test/integration/plugin.test.js`, `test/integration/opencode-binary.test.js` |
 | Read-only tools inside OpenCode | `src/index.js`: `whyContent()`, `exportContent()`, `guardsContent()` | `sub_sandbox_why`, `sub_sandbox_export_nono`, `sub_sandbox_guards` | `test/integration/plugin.test.js` |

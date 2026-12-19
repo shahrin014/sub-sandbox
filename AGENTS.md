@@ -44,8 +44,9 @@ dependencies; plain JS ESM; Node ≥ 18 for tests/CLI.
   hooks (v2 `shell.create.before` / v1 `shell.env`), wrappers check the
   final argv (`evaluateArgv`, same why engine) before exec'ing the
   intended binary. Never inspect/parse/read shell script contents — the
-  alias intercepts at call time. Keep `evaluateArgv` in sync with
-  `evaluateCommandString` deny/allow semantics.
+  alias intercepts at call time. Keep `evaluateArgv` and
+  `evaluateCommandString` on the shared guard evaluator so direct and
+  script decisions stay identical.
 - Keep `main` and `exports["."]` in package.json pointing at
   `src/index.js` (v1 package loading uses `main`).
 - Command-rewriting plugins (e.g. RTK, which rewrites to bare

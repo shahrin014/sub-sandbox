@@ -56,6 +56,33 @@ test("evaluateArgv: pinned executable check resolves through the real binary", (
   assert.ok(mismatched.reasons.some((r) => r.code === "executable_mismatch"));
 });
 
+test("direct command strings and shim argv share identical guard decisions", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "sub-sandbox-shim-parity-"));
+  const { loaded } = loadPermissions([
+    { action: "shell", resource: "mycommand * --parameter=value1", effect: "allow" },
+    { action: "shell", resource: "mycommand * --parameter=forbidden", effect: "deny" },
+  ], "shim-parity");
+  const cases = [
+    { argv: ["mycommand", "--parameter=value1"], unmatched: "allow", status: "allowed" },
+    { argv: ["mycommand", "--parameter=evil"], unmatched: "allow", status: "denied" },
+    { argv: ["mycommand", "--parameter=forbidden"], unmatched: "allow", status: "denied" },
+    { argv: ["other", "--x"], unmatched: "allow", status: "unguarded" },
+    { argv: ["mycommand", "--parameter=value1"], unmatched: "deny", status: "allowed" },
+    { argv: ["other", "--x"], unmatched: "deny", status: "denied" },
+  ];
+  for (const c of cases) {
+    const direct = evaluateCommandString(c.argv.join(" "), loaded.guards, { cwd, unmatched: c.unmatched });
+    const shim = evaluateArgv(c.argv[0], c.argv.slice(1), loaded.guards, { cwd, unmatched: c.unmatched });
+    assert.equal(direct.status, c.status, c.argv.join(" "));
+    assert.equal(shim.status, c.status, c.argv.join(" "));
+    assert.deepEqual(
+      shim.reasons.map((r) => r.code),
+      direct.reasons.map((r) => r.code),
+      c.argv.join(" "),
+    );
+  }
+});
+
 test("materializeShims creates one executable alias per guarded command and a shared config", () => {
   const cwd = mkdtempSync(join(tmpdir(), "sub-sandbox-shim-unit-"));
   const { loaded } = loadPermissions([

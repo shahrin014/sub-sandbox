@@ -436,6 +436,84 @@ function joinTokenValues(tokens) {
   return tokens.map(tokenText).join(" ");
 }
 
+// Shared guard decision core for both parsed shell commands and final argv
+// tokens. Callers resolve tokens and command-specific context, then this
+// function applies deny guards, allow guards, and the unmatched default in
+// one place.
+function evaluateGuardTokens(argvTokens, byBase, opts = {}) {
+  const unmatched = opts.unmatched ?? "allow";
+  const interpNote = opts.interpNote ?? "";
+  const rawHint = opts.rawHint ?? "";
+  const values = argvTokens.map(tokenText);
+  const argv0Tok = argvTokens[0];
+  const allCandidates = byBase.get(opts.base) ?? [];
+  const candidates = allCandidates.filter((g) => g.effect !== "deny");
+  const denyGuards = allCandidates.filter((g) => g.effect === "deny");
+  const argv0Dynamic = typeof argv0Tok === "object" && argv0Tok.dynamic;
+
+  // Deny guards win first (mirrors nono's deny -> allow evaluation order).
+  // A deny guard applies only on a confident static match: no dynamic
+  // tokens, and the literal segment sequence matches.
+  if (denyGuards.length && !argv0Dynamic && !argvTokensHasDynamic(argvTokens)) {
+    for (const dg of denyGuards) {
+      if (matchSegments(dg.segments, values.slice(1))) {
+        return {
+          status: "denied",
+          reasons: [{ code: "denied_by_guard", message: `matches deny guard "${dg.sourcePattern ?? dg.command}"${interpNote}` }],
+          guard: dg,
+        };
+      }
+    }
+  }
+
+  if (!candidates.length) {
+    if (argv0Dynamic && containsGuardedWord(rawHint, byBase)) {
+      return {
+        status: "denied",
+        reasons: [{ code: "unverifiable_argv0", message: `command name is dynamic and the invocation mentions guarded command "${containsGuardedWord(rawHint, byBase)}"; refusing unverifiable execution` }],
+      };
+    }
+    if (unmatched === "deny") {
+      return {
+        status: "denied",
+        reasons: [{ code: "no_matching_guard", message: `no guard allows "${values[0]}" (unmatched: deny)` }],
+      };
+    }
+    return { status: "unguarded", reasons: [] };
+  }
+
+  if (argv0Dynamic) {
+    return {
+      status: "denied",
+      reasons: [{ code: "unverifiable_argv0", message: `guarded command name "${values[0]}" is dynamic and cannot be verified` }],
+      guard: candidates[0],
+    };
+  }
+
+  const ctx = {
+    envAssigns: opts.envAssigns ?? [],
+    spoofedName: opts.spoofedName,
+    resolveExecutable: opts.resolveExecutable ?? ((a0) => resolveExecutablePath(a0, opts.cwd ?? process.cwd(), opts.processEnv ?? process.env)),
+  };
+  let best = null;
+  for (const guard of candidates) {
+    const failures = evaluateAgainstGuard(guard, argvTokens, ctx);
+    if (failures.length === 0) {
+      return {
+        status: "allowed",
+        reasons: [{ code: "guard_match", message: `matches guard "${guard.sourcePattern ?? guard.command}"${interpNote}` }],
+        guard,
+      };
+    }
+    if (!best || failures.length < best.failures.length) best = { guard, failures };
+  }
+  return {
+    status: "denied",
+    reasons: best.failures.map((f) => ({ ...f, message: f.message + interpNote })),
+    guard: best.guard,
+  };
+}
+
 function evaluateSimpleCommand(cmd, env, rawHint, depth) {
   // cmd: {tokens, redirects, via, unparsed?}
   if (cmd.unparsed !== undefined) {
@@ -462,77 +540,18 @@ function evaluateSimpleCommand(cmd, env, rawHint, depth) {
     return { status: "unguarded", reasons: [], argv: values, wrappers };
   }
 
-  const argv0Tok = argv[0];
-  const base = basenameOf(normalizeCommandPath(tokenText(argv0Tok), env));
-  const byBase = env.__byBase;
-  const allCandidates = byBase.get(base) ?? [];
-  const candidates = allCandidates.filter((g) => g.effect !== "deny");
-  const denyGuards = allCandidates.filter((g) => g.effect === "deny");
-  const argv0Dynamic = typeof argv0Tok === "object" && argv0Tok.dynamic;
-
-  // Deny guards win first (mirrors nono's deny -> allow evaluation order).
-  // A deny guard applies only on a confident static match: no dynamic
-  // tokens, and the literal segment sequence matches.
-  if (denyGuards.length && !argv0Dynamic && !argvTokensHasDynamic(argv)) {
-    for (const dg of denyGuards) {
-      if (matchSegments(dg.segments, values.slice(1))) {
-        return {
-          status: "denied",
-          reasons: [{ code: "denied_by_guard", message: `matches deny guard "${dg.sourcePattern ?? dg.command}"${interpNote}` }],
-          argv: values, wrappers, guard: dg,
-        };
-      }
-    }
-  }
-
-  if (!candidates.length) {
-    if (argv0Dynamic && containsGuardedWord(rawHint, byBase)) {
-      return {
-        status: "denied",
-        reasons: [{ code: "unverifiable_argv0", message: `command name is dynamic and the invocation mentions guarded command "${containsGuardedWord(rawHint, byBase)}"; refusing unverifiable execution` }],
-        argv: values, wrappers,
-      };
-    }
-    if (env.opts.unmatched === "deny") {
-      return {
-        status: "denied",
-        reasons: [{ code: "no_matching_guard", message: `no guard allows "${values[0]}" (unmatched: deny)` }],
-        argv: values, wrappers,
-      };
-    }
-    return { status: "unguarded", reasons: [], argv: values, wrappers };
-  }
-
-  if (argv0Dynamic) {
-    return {
-      status: "denied",
-      reasons: [{ code: "unverifiable_argv0", message: `guarded command name "${values[0]}" is dynamic and cannot be verified` }],
-      argv: values, wrappers, guard: candidates[0],
-    };
-  }
-
-  const ctx = {
+  const base = basenameOf(normalizeCommandPath(tokenText(argv[0]), env));
+  const verdict = evaluateGuardTokens(argv, env.__byBase, {
+    base,
+    unmatched: env.opts.unmatched,
+    rawHint,
+    interpNote,
     envAssigns,
     spoofedName,
-    resolveExecutable: (a0) => resolveExecutablePath(a0, env.opts.cwd ?? process.cwd(), env.processEnv),
-  };
-  let best = null;
-  for (const guard of candidates) {
-    const failures = evaluateAgainstGuard(guard, argv, ctx);
-    if (failures.length === 0) {
-      return {
-        status: "allowed",
-        reasons: [{ code: "guard_match", message: `matches guard "${guard.sourcePattern ?? guard.command}"${interpNote}` }],
-        argv: values, wrappers, guard,
-      };
-    }
-    if (!best || failures.length < best.failures.length) best = { guard, failures };
-  }
-  return {
-    status: "denied",
-    reasons: best.failures.map((f) => ({ ...f, message: f.message + interpNote })),
-    argv: values, wrappers, guard: best.guard,
-  };
+    cwd: env.opts.cwd,
+    processEnv: env.processEnv,
+  });
+  return { ...verdict, argv: values, wrappers };
 }
 
 function evaluateExecForm(cls, argv, env, rawHint, depth) {
@@ -691,68 +710,29 @@ export function formatWhy(input, verdict, opts = {}) {
   return lines.join("\n");
 }
 
-// Convenience used by hooks/tools: true when this verdict must block.
 // Evaluate an already-split argv (command name + args) against the guards.
 // Used by the PATH alias/shim wrappers, which receive final argv tokens
 // from the shell (no shell parsing and no script-content evaluation).
-// Decision order matches evaluateCommandString: deny guards first, then
-// allow guards, then the policy default (unmatched).
 // opts: { unmatched, cwd, env, resolveExecutable? }
 export function evaluateArgv(command, args, guards, opts = {}) {
   const processEnv = opts.env ?? process.env;
   const cwd = opts.cwd ?? process.cwd();
   const byBase = guardsByBase(guards);
   const commandName = String(command);
-  const base = basenameOf(normalizeCommandPath(commandName, processEnv));
-  const all = byBase.get(base) ?? [];
-  const denyGuards = all.filter((g) => g.effect === "deny");
-  const candidates = all.filter((g) => g.effect !== "deny");
   const argvTokens = [
     { value: commandName, dynamic: false, subs: [] },
     ...args.map((a) => ({ value: String(a), dynamic: false, subs: [] })),
   ];
   const values = argvTokens.map(tokenText);
-  const argValues = values.slice(1);
-
-  for (const dg of denyGuards) {
-    if (matchSegments(dg.segments, argValues)) {
-      return {
-        status: "denied",
-        reasons: [{ code: "denied_by_guard", message: `matches deny guard "${dg.sourcePattern ?? dg.command}"` }],
-        argv: values,
-        guard: dg,
-      };
-    }
-  }
-  if (!candidates.length) {
-    if (opts.unmatched === "deny") {
-      return {
-        status: "denied",
-        reasons: [{ code: "no_matching_guard", message: `no guard allows "${commandName}" (unmatched: deny)` }],
-        argv: values,
-      };
-    }
-    return { status: "unguarded", reasons: [], argv: values };
-  }
-  const ctx = {
-    envAssigns: [],
-    spoofedName: undefined,
-    resolveExecutable: opts.resolveExecutable ?? ((a0) => resolveExecutablePath(a0, cwd, processEnv)),
-  };
-  let best = null;
-  for (const guard of candidates) {
-    const failures = evaluateAgainstGuard(guard, argvTokens, ctx);
-    if (failures.length === 0) {
-      return {
-        status: "allowed",
-        reasons: [{ code: "guard_match", message: `matches guard "${guard.sourcePattern ?? guard.command}"` }],
-        argv: values,
-        guard,
-      };
-    }
-    if (!best || failures.length < best.failures.length) best = { guard, failures };
-  }
-  return { status: "denied", reasons: best.failures, argv: values, guard: best.guard };
+  const base = basenameOf(normalizeCommandPath(commandName, processEnv));
+  const verdict = evaluateGuardTokens(argvTokens, byBase, {
+    base,
+    unmatched: opts.unmatched,
+    cwd,
+    processEnv,
+    resolveExecutable: opts.resolveExecutable,
+  });
+  return { ...verdict, argv: values };
 }
 
 export function isBlockingVerdict(verdict, state) {

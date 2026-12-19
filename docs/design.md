@@ -270,7 +270,7 @@ The wrapper is a short `/bin/sh` script:
 exec '<runtime>' '<repo>/bin/shim.js' '<configPath>' '<command>' "$@"
 ```
 
-`bin/shim.js` reads the serialized guard config and evaluates the final argv with `evaluateArgv()` in `src/guard.js`. That engine uses the same deny-first order and the same guard checks as `evaluateCommandString()`.
+`bin/shim.js` reads the serialized guard config and evaluates the final argv with `evaluateArgv()` in `src/guard.js`. Both `evaluateCommandString()` for direct command lines and `evaluateArgv()` for alias calls use the same shared guard evaluator in `src/guard.js`. The deny-first order and guard checks live in one place.
 
 ```mermaid
 %%{init: {"themeVariables": {"noteBkgColor": "#fef9c3", "noteBorderColor": "#a16207", "noteTextColor": "#422006"}}}%%
