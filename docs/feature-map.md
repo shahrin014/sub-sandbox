@@ -145,4 +145,4 @@ flowchart TB
 | Integration, gated | `test/integration/opencode-binary.test.js` | Real OpenCode 1.x (`/session/:id/shell`) and 2.x (`/api/session`, `/api/shell`) servers block a violating shell request before the stub binary runs. |
 | Integration, gated | `test/integration/nono-binary.test.js` | Real nono validates exported profiles and returns expected `why` verdicts. |
 
-The gated suites run when `OPENCODE_BIN` and `NONO_BIN` are set. The CI check workflow installs pinned nono and OpenCode 1.x/2.x container images, exports the binary variables, and runs the full unit, coverage, and integration suites without skipping those tests.
+The gated suites run when `OPENCODE_BIN` and `NONO_BIN` are set. The CI check workflow installs pinned nono and OpenCode 1.x/2.x container images, mounts a musl Node runtime for the shim runner, exports the binary variables, and runs the full unit, coverage, and integration suites without skipping those tests.

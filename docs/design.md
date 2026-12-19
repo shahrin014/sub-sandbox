@@ -347,6 +347,7 @@ A deny rule blocks a script invocation through the same wrapper. `materializeShi
 
 The runner also handles these details.
 
+- The wrapper invokes a Node/Bun runtime resolved by `resolveRuntimePath()`. Inside a compiled Bun executable such as OpenCode's bundled CLI, runtime resolution skips `process.execPath` and looks for `node` or `bun` on `PATH`.
 - It resolves the real binary with the shim directory removed from `PATH`, so the wrapper cannot recurse into itself.
 - It honors a guard's pinned `executable` string and reports that path to `evaluateArgv()` so executable and `sha256` checks compare the real binary.
 - It uses the caller's current working directory, so a script that changes directory still reaches the intended binary in that directory.
