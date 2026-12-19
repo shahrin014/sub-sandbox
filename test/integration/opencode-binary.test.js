@@ -93,10 +93,12 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
       }],
     }, null, 2));
   } else {
-    mkdirSync(join(project, ".opencode", "plugin"), { recursive: true });
-    writeFileSync(join(project, ".opencode", "plugin", "sub-sandbox.js"),
-      `export { default } from ${JSON.stringify(pluginEntry)};\n`);
     writeFileSync(join(project, "opencode.json"), JSON.stringify({
+      plugin: [[pluginDir, {
+        guards: ["mycommand * --parameter=value1"],
+        fromPermissions: false,
+        sessionReport: { enabled: false },
+      }]],
       permission: { bash: { "mycommand * --parameter=value1": "allow", "*": "allow" } },
     }));
   }
