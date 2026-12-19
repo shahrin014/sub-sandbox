@@ -107,12 +107,13 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
 
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
+  const imageConfigDir = process.env.OPENCODE_IMAGE_CONFIG_DIR;
   const env = {
     ...process.env,
     HOME: home,
     XDG_DATA_HOME: join(home, "data"),
-    XDG_CONFIG_HOME: join(home, ".config"),
-    OPENCODE_CONFIG_DIR: process.env.OPENCODE_IMAGE_CONFIG_DIR || join(home, ".config", "opencode"),
+    XDG_CONFIG_HOME: imageConfigDir ? "/opt" : join(home, ".config"),
+    OPENCODE_CONFIG_DIR: imageConfigDir || join(home, ".config", "opencode"),
     OPENCODE_DISABLE_MODELS_FETCH: "1",
     OPENCODE_MODELS_PATH: modelsPath,
     OPENCODE_DISABLE_AUTOUPDATE: "1",

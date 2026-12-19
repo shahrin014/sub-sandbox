@@ -65,7 +65,7 @@ jobs:
             -v /tmp:/tmp \\
             -v "$workspace:$workspace" \\
             -v "$node_bin:/usr/local/bin/node:ro" \\
-            -v "$opencode_config:/opt/opencode-config:ro" \\
+            -v "$opencode_config:/opt/opencode:ro" \\
             -w "\$workdir" \\
             -e HOME -e XDG_DATA_HOME -e XDG_CONFIG_HOME -e OPENCODE_CONFIG_DIR \\
             -e OPENCODE_DISABLE_MODELS_FETCH -e OPENCODE_MODELS_PATH -e OPENCODE_DISABLE_AUTOUPDATE \\
@@ -84,7 +84,7 @@ jobs:
           echo "OPENCODE_BIN=$RUNNER_TEMP/opencode-images/opencode-1.19.6" >> "$GITHUB_ENV"
           echo "OPENCODE_V2_BIN=$RUNNER_TEMP/opencode-images/opencode-2.6.5" >> "$GITHUB_ENV"
           echo "OPENCODE_VERSION=1.19.6" >> "$GITHUB_ENV"
-          echo "OPENCODE_IMAGE_CONFIG_DIR=/opt/opencode-config" >> "$GITHUB_ENV"
+          echo "OPENCODE_IMAGE_CONFIG_DIR=/opt/opencode" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/opencode-images/opencode-1.19.6" --version
           "$RUNNER_TEMP/opencode-images/opencode-2.6.5" --version
 
