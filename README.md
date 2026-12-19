@@ -21,6 +21,8 @@ The first specification covers **guarding CLI commands**. Filesystem and
 network policy stay where they belong: in the nono profile, which
 sub-sandbox passes through and exports alongside the command guards.
 
+For a walkthrough of the enforcement layers and call paths, see [docs/design.md](docs/design.md). For a feature to code and test index, see [docs/feature-map.md](docs/feature-map.md).
+
 ## Features
 
 1. **Glob → strict CLI guard.** `"mycommand * --parameter=value1"` becomes a

@@ -1,0 +1,314 @@
+# sub-sandbox design
+
+sub-sandbox turns OpenCode shell permission globs into strict CLI guards. It enforces those guards inside OpenCode, explains every decision with `why` output, and exports the same policy as a nono profile for kernel-level enforcement. This document explains the parts and the call paths. See [feature-map.md](feature-map.md) for the feature to code and test index.
+
+## Scope and terms
+
+sub-sandbox guards CLI commands only. Filesystem and network policy stay in the nono profile and pass through export unchanged.
+
+A guard is a compiled allow or deny rule for one command. A guard declares ordered argument segments, required flags, denied tokens, denied flags, and optional executable pinning. A guarded command is any command with at least one compiled guard. The unmatched mode decides what happens to commands with no guard. The default is `allow`, which leaves unguarded commands to OpenCode permissions. `deny` turns the guard set into a full allowlist.
+
+A verdict has one of three statuses. `allowed` means at least one guard matched and every check passed. `denied` means a guard check failed or the configuration is broken. `unguarded` means no guard covers the command and unmatched behavior allows it.
+
+## System overview
+
+```mermaid
+flowchart LR
+  subgraph Inputs["Configuration sources"]
+    PERM["opencode.json and opencode.jsonc shell permissions"]
+    OPTS["plugin options.guards"]
+    PROFILE["profile command_policies session rules"]
+    EXT["profile x-sub-sandbox block"]
+  end
+
+  PERM --> LOAD["loadGuardConfig()"]
+  OPTS --> LOAD
+  PROFILE --> LOAD
+  EXT --> LOAD
+
+  LOAD --> STATE["Compiled guards, unmatched mode, warnings, errors"]
+
+  STATE --> EVAL["evaluateCommandString()"]
+  STATE --> SHIMS["materializeShims()"]
+  STATE --> EXPORT["exportNonoProfile()"]
+
+  EVAL --> V2P["V2 permission.evaluate"]
+  EVAL --> V2T["V2 tool.execute.before"]
+  EVAL --> V2S["V2 shell.create.before"]
+  EVAL --> V1T["V1 tool.execute.before"]
+  EVAL --> CLI["sub-sandbox why"]
+  EVAL --> TOOLS["sub_sandbox_why tool"]
+
+  SHIMS --> PATH["Shim directory prepended to PATH"]
+  SHIMS --> ARGV["bin/shim.js evaluateArgv() at call time"]
+
+  EXPORT --> NONO["nono profile command_policies"]
+```
+
+The plugin loads configuration once at startup. Each hook and tool call evaluates against the same compiled guard array. The alias runner reads a serialized copy of that state from its temporary config file.
+
+## Configuration loading
+
+`loadGuardConfig()` in `src/config.js` merges three additive sources.
+
+1. Profile files listed in `options.profile`. `profileToGuards()` reads session `invocation_policy` rules into allow and deny guards. `extensionToGuards()` reads the `x-sub-sandbox` block. The extension key is stripped again on export.
+2. Plugin option entries in `options.guards`. Entries are guard pattern strings or explicit guard objects.
+3. OpenCode shell permission rules found in global and ancestor `opencode.json` and `opencode.jsonc` files. Last matching rule wins for identical resources, and each effective allow or deny resource becomes a guard. `fromPermissions: false` disables this source.
+
+A broken profile, invalid explicit guard, or invalid unmatched mode adds to `errors`. `buildState()` then marks the state `broken`, and `makeEvaluator()` denies every shell command with code `misconfigured`. Invalid permissions produce warnings and are skipped instead of breaking the whole state.
+
+## Guard evaluation pipeline
+
+`evaluateCommandString()` in `src/guard.js` is the shared decision engine for hooks, the CLI, and the tools. `parseShell()` in `src/shell.js` splits the command line into simple commands. The parser handles quotes, substitutions, heredocs, wrappers, and control-flow keywords. It is conservative: unreachable branches are still checked.
+
+```mermaid
+flowchart TD
+  IN["Command string"] --> PARSE["parseShell()"]
+  PARSE -->|"parse error, nested, or mentions a guarded command"| DENY["DENIED"]
+  PARSE -->|"parse error, no guarded command mentioned"| UNGUARDED["UNGUARDED"]
+  PARSE --> SUBS["Each simple command"]
+
+  SUBS --> UNWRAP["resolveSimpleCommand(): unwrap wrappers, collect env assignments"]
+  UNWRAP --> CLASSIFY{"Exec form?"}
+
+  CLASSIFY -->|"sh -c, bash -lc, eval, env -S"| RECURSE["Evaluate payload recursively"]
+  CLASSIFY -->|"ssh, docker exec, kubectl exec"| RECURSE
+  CLASSIFY -->|"python -c, node -e, interpreter payload"| MENTION{"Payload mentions a guarded command?"}
+  MENTION -->|"yes"| DENY
+  MENTION -->|"no"| UNGUARDED
+  CLASSIFY -->|"source"| SOURCE{"Literal file readable?"}
+  SOURCE -->|"yes, evaluate contents"| RECURSE
+  SOURCE -->|"no"| DENY
+
+  CLASSIFY -->|"normal command"| DENYGUARD{"Deny guard matches?"}
+  DENYGUARD -->|"yes"| DENY
+  DENYGUARD -->|"no"| HASALLOW{"Allow guards for command?"}
+
+  HASALLOW -->|"no"| UNMATCHED{"unmatched mode deny?"}
+  UNMATCHED -->|"yes"| DENY
+  UNMATCHED -->|"no"| UNGUARDED
+
+  HASALLOW -->|"yes"| CHECKS["Segments, required flags, deny rules, executable pin"]
+  CHECKS -->|"all pass"| ALLOW["ALLOWED"]
+  CHECKS -->|"any failure"| DENY
+```
+
+The status combines subcommand verdicts. One denied subcommand makes the whole command line denied. Otherwise any guarded subcommand makes the line allowed. A line with no guarded subcommand is unguarded.
+
+### Why guards are stricter than globs
+
+A permission glob like `mycommand * --parameter=value1` only asks whether a string contains a matching token. The compiled guard adds these checks.
+
+| Check | Effect |
+|---|---|
+| Ordered segments with position | A trailing literal must be the last argument, as the glob reads. |
+| Required flag form | `--parameter=value1` allows only the `=` form. `--parameter value1` allows only the split form. |
+| Required flag value | Another value fails with `conflicting_flag_value`. |
+| Required flag count | A second occurrence fails with `duplicate_flag`, unless the flag is listed in `repeatableFlags`. |
+| Abbreviated long flags | `--para=value1` fails with `abbreviated_flag`. |
+| The `--` terminator | Flags after `--` are positional and do not satisfy a required flag. |
+| Dynamic arguments | Expansions, substitutions, and globs in a guarded command fail with `dynamic_argument`. |
+| Dangerous environment | `LD_PRELOAD`, `PATH`, `PYTHONPATH`, `NODE_OPTIONS`, and similar assignments fail. |
+| Wrappers and compound commands | `sudo`, `env`, `timeout`, `xargs`, subshells, command substitutions, and nested shells are unwrapped and checked. |
+| Opaque payloads | Inline interpreter code that mentions a guarded command, dynamic shell payloads, and dynamic argv0 values fail closed. |
+| Executable pinning | `executable` and `sha256` compare the resolved real binary, not the command name. |
+
+Path variants are normalized before the command base is matched. `/usr/bin/mycommand`, `./mycommand`, `~/bin/mycommand`, backslashes, and quoted names resolve to the same guard.
+
+## Enforcement layers in OpenCode
+
+### OpenCode 2.x
+
+`setupV2()` registers three enforcement layers and three read-only tools.
+
+The permission layer runs first. `permission.evaluate` denies violating shell resources. A guard denial cannot be approved past in the OpenCode prompt because the hook changes the effect to `deny`.
+
+The tool layer runs next. `tool.execute.before` sees the raw shell tool input and evaluates the full command string again. This catches compound commands whose subcommands were split before the permission layer, such as `cd /tmp && mycommand --parameter=evil`.
+
+The shell creation layer runs last. `shell.create.before` covers direct session-shell calls that bypass the other two hooks on V2. It also prepends the shim directory to `event.env.PATH` for every shell it creates.
+
+```mermaid
+sequenceDiagram
+    actor Agent
+    participant OC as OpenCode
+    participant SB as sub-sandbox
+    participant SH as Shell process
+    participant Alias as PATH wrapper
+    participant Bin as Real binary
+
+    Agent->>OC: shell tool call
+    OC->>SB: permission.evaluate
+    alt guard denies
+        SB-->>OC: effect = deny
+        OC-->>Agent: blocked before approval
+    else passes or unguarded
+        OC->>SB: tool.execute.before
+        alt guard denies
+            SB-->>OC: throw Error
+            OC-->>Agent: blocked before shell creation
+        else passes
+            OC->>SB: shell.create.before
+            SB->>SB: evaluateCommandString(), prepend shim directory to PATH
+            alt guard denies
+                SB-->>OC: throw Error
+            else passes
+                OC->>SH: spawn shell with injected PATH
+                SH->>Alias: script resolves guarded command through PATH
+                Alias->>Bin: allowed invocation
+            end
+        end
+    end
+```
+
+### Session shell commands with `!`
+
+A `!` command in an OpenCode session is a direct session-shell call. In the V2 API it arrives through the session shell endpoint, for example `POST /api/session/{id}/shell`. This path bypasses `permission.evaluate` and `tool.execute.before`, so `shell.create.before` is the enforcement point. It evaluates the command string and injects the alias `PATH` before OpenCode spawns the shell.
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant SESSION as OpenCode session shell
+    participant SB as sub-sandbox
+    participant SH as Shell process
+
+    User->>SESSION: ! mycommand --parameter=evil
+    Note over SESSION,SB: V2 direct session-shell call bypasses permission and tool hooks
+    SESSION->>SB: shell.create.before(command, env)
+    SB->>SB: evaluateCommandString(command)
+    alt denied
+        SB-->>SESSION: throw Error
+        SESSION-->>User: command blocked before spawn
+    else allowed or unguarded
+        SB-->>SESSION: env.PATH = shimDir + PATH
+        SESSION->>SH: spawn shell
+        SH-->>User: output
+    end
+```
+
+On OpenCode 1.x the same `/session/:id/shell` endpoint reaches `tool.execute.before` in the tested host flow. The V1 `shell.env` hook injects the alias `PATH`. That flow is covered by `test/integration/opencode-binary.test.js` when `OPENCODE_BIN` is set.
+
+### OpenCode 1.x
+
+`serverV1()` returns `tool.execute.before` for enforcement and `shell.env` for `PATH` injection. It has no permission evaluate equivalent. Custom `sub_sandbox_*` tools are registered only when `@opencode-ai/plugin` resolves, and enforcement never depends on that import.
+
+```mermaid
+flowchart LR
+  CALL["V1 bash or shell tool call, or tested session shell endpoint"] --> BEFORE["tool.execute.before"]
+  BEFORE -->|"denied"| BLOCK["throw Error"]
+  BEFORE -->|"allowed or unguarded"| ENV["shell.env injects shim directory into PATH"]
+  ENV --> RUN["Shell process"]
+```
+
+## Denied commands inside shell scripts
+
+Shell script files are never read, parsed, or evaluated. Instead, every guarded command name gets an executable wrapper in a private temporary shim directory. The plugin prepends that directory to `PATH` through `shell.create.before` on V2 or `shell.env` on V1. When a script resolves a guarded command through `PATH`, the shell executes the wrapper first.
+
+The wrapper is a short `/bin/sh` script:
+
+```sh
+#!/bin/sh
+exec '<runtime>' '<repo>/bin/shim.js' '<configPath>' '<command>' "$@"
+```
+
+`bin/shim.js` reads the serialized guard config and evaluates the final argv with `evaluateArgv()` in `src/guard.js`. That engine uses the same deny-first order and the same guard checks as `evaluateCommandString()`.
+
+```mermaid
+sequenceDiagram
+    actor Agent
+    participant OC as OpenCode
+    participant SB as sub-sandbox
+    participant SH as sh process
+    participant SCRIPT as evil.sh
+    participant WRAP as PATH wrapper
+    participant RUNNER as bin/shim.js
+    participant BIN as Real mycommand
+
+    Agent->>OC: bash evil.sh
+    OC->>SB: hooks see only "bash evil.sh"
+    Note over SB: Script contents are not inspected
+    SB-->>OC: script invocation passes, PATH = shimDir + PATH
+    OC->>SH: spawn sh evil.sh
+    SH->>SCRIPT: execute script
+    SCRIPT->>WRAP: mycommand --parameter=evil, resolved through PATH
+    WRAP->>RUNNER: exec runtime bin/shim.js config.json mycommand --parameter=evil
+    RUNNER->>RUNNER: evaluateArgv(command, args, guards)
+    alt denied by allow guard or deny guard
+        RUNNER-->>SCRIPT: stderr "[sub-sandbox] denied ...", exit 126
+        Note over BIN: Binary is never spawned
+    else allowed
+        RUNNER->>BIN: spawnSync(realPath, args)
+        BIN-->>SCRIPT: stdout and exit status
+    end
+```
+
+A deny rule blocks a script invocation through the same wrapper. `materializeShims()` creates one wrapper for every `commandBase` found in any guard, including guards with `effect: "deny"`. `evaluateArgv()` checks deny guards before allow guards. When a deny guard matches, the runner prints the denial and exits 126 before resolving or spawning the real binary. In `test/integration/shims.test.js` a script calling a denied command leaves no marker from the stub binary.
+
+The runner also handles these details.
+
+- It resolves the real binary with the shim directory removed from `PATH`, so the wrapper cannot recurse into itself.
+- It honors a guard's pinned `executable` string and reports that path to `evaluateArgv()` so executable and `sha256` checks compare the real binary.
+- It uses the caller's current working directory, so a script that changes directory still reaches the intended binary in that directory.
+- It returns exit code 126 on guard denial and 127 when the intended binary is missing or cannot spawn.
+- A denied command in a compound script stops only that command. Later commands run unless the script checks the exit code. In the test fixture, running `echo before && mycommand --parameter=evil; exit 3` prints `before`, logs the denial, exits 3, and never calls the binary.
+
+### Paths the alias does not cover
+
+The alias intercepts only commands resolved through the injected `PATH`. These cases bypass it.
+
+- A script that calls an absolute path such as `/usr/bin/mycommand`. The direct command string parser still catches that path when it appears on a guarded shell tool call, `!` line, or nested shell payload, but a script file's contents are not inspected.
+- A script or child process that overwrites `PATH` or clears the environment with `env -i`. The alias directory is no longer in the search path.
+- A process that executes a binary without a shell `PATH` lookup, such as a program that calls `execve` with a fixed path.
+- A command with no guard under `unmatched: "allow"`. Nothing wraps that name.
+- A host that runs the command outside OpenCode hooks or with the plugin disabled.
+
+Run the agent under `nono run` with an exported profile when the command needs kernel-level enforcement against these paths.
+
+## Export to nono
+
+`exportNonoProfile()` in `src/nono.js` writes compiled guards into a nono profile. Each command gets one entry under `command_policies.commands.<name>`. The session `invocation_policy` gets `default: "deny"` when the command has any allow guard, and nono matchers for the guards. Profile sections such as `extends`, `meta`, `filesystem`, `network`, and per-command `sandbox` pass through unchanged. The `x-sub-sandbox` key is removed so the output validates as a nono profile.
+
+```mermaid
+flowchart LR
+  subgraph Plugin["Plugin and CLI"]
+    G["Compiled guards"] --> EXP["exportNonoProfile()"]
+    BASE["Base nono profile"] --> EXP
+    EXP --> OUT["command_policies with default deny, allow rules, synthesized deny rules"]
+  end
+
+  OUT --> VALIDATE["nono profile validate"]
+  OUT --> RUN["nono run --profile"]
+  RUN --> KERNEL["Kernel sandbox and command policy"]
+
+  PROFILE["Authored nono profile"] --> IMPORT["profileToGuards() and extensionToGuards()"]
+  IMPORT --> G
+```
+
+nono argv matchers are single literal sequences: `exact`, `prefix`, or `contains`. They cannot express a middle `*`, a glob inside a token, duplicate or abbreviated flag checks, or end position. `guardToMatcher()` picks a sound approximation for each guard, preferring a literal run that carries a mandatory `--flag=value` token. Every dropped constraint is recorded in the rule `reason` and in export notes on stderr or through `withNotes`. The plugin guard remains the exact enforcement point. The exported profile adds defense in depth under `nono run`, and the command `sandbox` and `can_use` sections still govern what a command may do.
+
+The import direction reads `session` allow rules into guards and deny rules into deny sequences. Non-session caller edges produce warnings because the plugin enforces only the session edge. A profile with `default: "allow"` converts only its deny rules, since its allow rules add nothing. At runtime nono executes unlisted commands unmediated under the session sandbox. The plugin follows that runtime behavior with `unmatched: "allow"`. `nono why` answers `command_not_policy_controlled` for unlisted commands because it reports the mediated-edge query, so that query answer differs from runtime behavior.
+
+## Trust boundaries
+
+```mermaid
+flowchart TB
+  subgraph PluginCoverage["Covered by the sub-sandbox plugin"]
+    SHELLTOOL["Shell tool calls on V1 and V2"]
+    BANG["Session shell commands such as !"]
+    SCRIPTALIAS["Guarded commands resolved through the injected PATH, including from scripts"]
+  end
+
+  subgraph NonoCoverage["Covered by nono under nono run"]
+    FSPOLICY["Filesystem and network policy"]
+    CMDSANDBOX["Command sandbox and can_use checks"]
+    EXPORTED["Exported invocation policy as defense in depth"]
+  end
+
+  subgraph Outside["Outside both layers"]
+    DISABLED["Plugin disabled or removed"]
+    BYPASS["Absolute path or PATH override inside a script"]
+    HOSTEXEC["Host exec outside OpenCode, such as a rogue MCP server"]
+    SUBPROC["Guarded command's own subprocesses"]
+  end
+```
+
+A guarded command's own subprocesses need nono command policy or `denyTokens` and `denyFlags` when a flag hands work to another program. Removing or disabling the plugin removes the guard. Treat plugin and configuration changes as policy changes.

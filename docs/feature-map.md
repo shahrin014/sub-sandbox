@@ -1,0 +1,111 @@
+# sub-sandbox feature map
+
+This document maps each feature to its source, entry points, tests, and call paths. It is a reference index. See [design.md](design.md) for the explanation and diagrams.
+
+## Feature to code map
+
+| Feature | Source and symbols | Entry points | Tests |
+|---|---|---|---|
+| Guard compilation, pattern segments, required flags, deny rules | `src/guard.js`: `compilePatternGuard()`, `compileExplicitGuard()`, `buildGuard()`, `deriveRequiredFlags()` | Config loading, CLI, profile import | `test/unit/guard.test.js` |
+| Shell scanner, wrappers, compound commands, exec forms, dynamic tokens | `src/shell.js`: `parseShell()`, `resolveSimpleCommand()`, `classifyExec()`, `normalizeCommandPath()` | `evaluateCommandString()` | `test/unit/shell.test.js` |
+| Command string evaluation and `why` rendering | `src/guard.js`: `evaluateCommandString()`, `evaluateArgv()`, `formatWhy()`, `describeGuard()` | Hooks, CLI `why`, `sub_sandbox_why` | `test/unit/guard.test.js`, `test/unit/shims.test.js` |
+| OpenCode 2.x enforcement layers | `src/index.js`: `setupV2()` | `permission.evaluate`, `tool.execute.before`, `shell.create.before` | `test/integration/plugin.test.js` |
+| OpenCode 1.x compatibility | `src/index.js`: `serverV1()` | `tool.execute.before`, `shell.env`, optional `sub_sandbox_*` tools | `test/integration/plugin.test.js`, `test/integration/opencode-binary.test.js` |
+| Read-only tools inside OpenCode | `src/index.js`: `whyContent()`, `exportContent()`, `guardsContent()` | `sub_sandbox_why`, `sub_sandbox_export_nono`, `sub_sandbox_guards` | `test/integration/plugin.test.js` |
+| PATH alias generation for shell scripts | `src/shims.js`: `materializeShims()`, `shimScript()`, `prependShimToPath()`, `resolveRuntimePath()` | `setupV2()`, `serverV1()` | `test/unit/shims.test.js`, `test/integration/shims.test.js` |
+| Alias runner at command call time | `bin/shim.js`: `main()` | Generated wrapper in shim directory | `test/integration/shims.test.js` |
+| Configuration loading and precedence | `src/config.js`: `loadGuardConfig()`, `opencodeConfigCandidates()`, `effectiveShellRules()` | Plugin startup, CLI | `test/unit/config.test.js` |
+| JSONC parsing for configs and profiles | `src/jsonc.js`: `parseJsonc()` | `src/config.js` | `test/unit/jsonc.test.js` |
+| Export to nono profile | `src/nono.js`: `exportNonoProfile()`, `guardToMatcher()`, `synthesizedDenies()` | CLI `export`, `sub_sandbox_export_nono` | `test/unit/nono.test.js`, `test/unit/nono-translation.test.js` |
+| Import from nono profile | `src/nono.js`: `profileToGuards()`, `extensionToGuards()`, `matcherToSegments()` | `loadGuardConfig()` | `test/unit/nono.test.js`, `test/unit/nono-permutations.test.js` |
+| Export behavior comparison against nono rules | `test/scenarios/nono-scenarios.js`, `test/scenarios/helpers.js` | Scenario tests | `test/unit/nono-behavior.test.js`, `test/integration/nono-binary.test.js` |
+| CLI commands and exit codes | `bin/sub-sandbox.js`: `main()`, `parseArgs()` | `sub-sandbox why`, `sub-sandbox export`, `sub-sandbox guards` | `test/integration/cli.test.js` |
+| Fail-closed misconfiguration | `src/index.js`: `buildState()`, `makeEvaluator()`. `src/guard.js` parse failures. `bin/shim.js` config read failure. | Plugin startup, hooks, alias runner | `test/unit/config.test.js`, `test/integration/plugin.test.js` |
+
+## Feature clusters
+
+```mermaid
+flowchart TB
+  subgraph Core["Guard core"]
+    GUARD["src/guard.js"]
+    SHELL["src/shell.js"]
+  end
+
+  subgraph Config["Configuration"]
+    CONFIG["src/config.js"]
+    JSONC["src/jsonc.js"]
+    NONO["src/nono.js"]
+  end
+
+  subgraph Host["OpenCode host"]
+    INDEX["src/index.js"]
+  end
+
+  subgraph Alias["Script alias"]
+    SHIMS["src/shims.js"]
+    RUNNER["bin/shim.js"]
+  end
+
+  subgraph Interfaces["User interfaces"]
+    CLI["bin/sub-sandbox.js"]
+    TOOLS["sub_sandbox_* tools"]
+  end
+
+  CONFIG --> JSONC
+  CONFIG --> NONO
+  CONFIG --> GUARD
+  NONO --> GUARD
+  NONO --> SHELL
+  GUARD --> SHELL
+  INDEX --> CONFIG
+  INDEX --> GUARD
+  INDEX --> NONO
+  INDEX --> SHIMS
+  SHIMS --> RUNNER
+  RUNNER --> GUARD
+  CLI --> CONFIG
+  CLI --> GUARD
+  CLI --> NONO
+  TOOLS --> INDEX
+```
+
+## Call paths and coverage
+
+| Call path | Evaluated by | Script-invoked guarded command | Notes |
+|---|---|---|---|
+| Shell tool call on V2 | `permission.evaluate`, `tool.execute.before`, `shell.create.before` | Checked by PATH alias wrapper and `bin/shim.js` | `permission.evaluate` makes a denial unapprovable. `tool.execute.before` catches raw compound command strings. |
+| Session shell call with `!` on V2 | `shell.create.before` | Checked by PATH alias wrapper and `bin/shim.js` | Direct session-shell endpoint bypasses permission and tool hooks. |
+| Shell tool call on V1 | `tool.execute.before` | Checked by PATH alias wrapper and `bin/shim.js` | `shell.env` injects the shim directory into `PATH`. |
+| Session shell call on V1 | `tool.execute.before` in the tested host flow | Checked by PATH alias wrapper and `bin/shim.js` | `shell.env` injects the shim directory into `PATH`. Covered by the gated binary test. |
+| Script run by either host path | Script file is not read. Alias checks final argv at call time. | Denied command returns exit code 126 before the real binary runs. | Bypassed by an absolute path, a `PATH` override, or direct `execve` without PATH lookup. |
+| Guarded command called directly with a path such as `/usr/bin/mycommand` | `evaluateCommandString()` on the command line | Not applicable | Blocks only when the full command line is visible to a hook or parser layer. |
+| `sub-sandbox why` or `sub_sandbox_why` | `evaluateCommandString()` | Not executed | Read-only decision check. Exit code 0 means allowed, 1 means denied, 2 means usage or config error. |
+| `nono run --profile` | nono command policy plus kernel sandbox | Controlled by nono command policy | Exported guards are an approximation recorded in rule reasons and export notes. The plugin enforces the full guard if loaded. |
+| Host exec outside OpenCode | None | None | Outside plugin coverage. Use nono for kernel-level boundaries. |
+
+## Status and exit codes
+
+| Context | Value | Meaning |
+|---|---|---|
+| Evaluation status | `allowed` | A guard matched and passed all checks. |
+| Evaluation status | `denied` | A guard check failed, a deny guard matched, or configuration is broken. |
+| Evaluation status | `unguarded` | No guard covers the command and unmatched mode is `allow`. |
+| CLI `why` | `0` | Allowed or unguarded. |
+| CLI `why` | `1` | Denied. |
+| CLI `why` | `2` | Usage or configuration error. |
+| Alias runner | `126` | Guard denial or unreadable shim config. |
+| Alias runner | `127` | Intended binary not found or spawn failed. |
+
+## Test level map
+
+| Level | Files | What they prove |
+|---|---|---|
+| Unit | `test/unit/guard.test.js`, `test/unit/shell.test.js` | Pattern compilation, parameter discipline, wrapper unwrapping, exec forms, dynamic tokens. |
+| Unit | `test/unit/config.test.js`, `test/unit/jsonc.test.js` | Configuration sources, precedence, fail-closed errors, JSONC parsing. |
+| Unit | `test/unit/nono.test.js`, `test/unit/nono-translation.test.js`, `test/unit/nono-behavior.test.js`, `test/unit/nono-permutations.test.js` | Profile translation, approximation fidelity, scenario behavior, import round trips. |
+| Unit | `test/unit/shims.test.js` | Alias config generation and `evaluateArgv()` verdicts. |
+| Integration | `test/integration/plugin.test.js` | V1 and V2 host hooks, permission hardening, `!`-equivalent shell creation path, script non-inspection, tools, round trip. |
+| Integration | `test/integration/shims.test.js` | Real script processes hitting alias wrappers for allow and deny guards. |
+| Integration | `test/integration/cli.test.js` | CLI subcommands and exit codes. |
+| Integration, gated | `test/integration/opencode-binary.test.js` | Real OpenCode 1.x server blocks a violating shell endpoint call before the stub binary runs. |
+| Integration, gated | `test/integration/nono-binary.test.js` | Real nono validates exported profiles and returns expected `why` verdicts. |
