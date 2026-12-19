@@ -11,7 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -117,22 +117,15 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
     OPENCODE_DISABLE_MODELS_FETCH: "1",
     OPENCODE_MODELS_PATH: modelsPath,
     OPENCODE_DISABLE_AUTOUPDATE: "1",
-    SUB_SANDBOX_DEBUG: "1",
     ...(isV2 ? { OPENCODE_PASSWORD: PASSWORD, OPENCODE_SERVER_PASSWORD: PASSWORD } : {}),
     PATH: `${stubBin}:${process.env.PATH ?? ""}`,
   };
-  rmSync("/tmp/sub-sandbox-debug.log", { force: true });
-  const spawnAt = Date.now();
-  const serverArgs = isV2
-    ? ["serve", "--port", String(port), "--hostname", "127.0.0.1"]
-    : ["--print-logs", "--log-level", "DEBUG", "serve", "--port", String(port), "--hostname", "127.0.0.1"];
-  const child = spawn(OPENCODE_BIN, serverArgs, {
+  const child = spawn(OPENCODE_BIN, ["serve", "--port", String(port), "--hostname", "127.0.0.1"], {
     cwd: project, env, stdio: ["ignore", "pipe", "pipe"],
   });
   let serverLog = "";
-  const appendLog = (d) => { serverLog += `[${Date.now() - spawnAt}ms] ${d}`; };
-  child.stdout.on("data", appendLog);
-  child.stderr.on("data", appendLog);
+  child.stdout.on("data", (d) => { serverLog += d; });
+  child.stderr.on("data", (d) => { serverLog += d; });
 
   const auth = isV2
     ? { Authorization: `Basic ${Buffer.from(`opencode:${PASSWORD}`).toString("base64")}` }
@@ -147,10 +140,7 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
         headers: { ...auth, ...(init.headers ?? {}) },
       });
     } catch (e) {
-      const debug = existsSync("/tmp/sub-sandbox-debug.log")
-        ? `\ndebug log:\n${readFileSync("/tmp/sub-sandbox-debug.log", "utf8")}`
-        : "\ndebug log: missing";
-      assert.fail(`request ${init.method ?? "GET"} ${url} failed: ${e.message}\n${serverLog.slice(-4000)}${debug}`);
+      assert.fail(`request ${init.method ?? "GET"} ${url} failed: ${e.message}\n${serverLog.slice(-4000)}`);
     }
     const text = await res.text();
     let json = null;
@@ -163,15 +153,10 @@ test(`real opencode${OPENCODE_VERSION ? ` ${OPENCODE_VERSION}` : ""}: plugin loa
     let healthy = null;
     const healthPath = isV2 ? "/api/info" : "/global/health";
     const deadline = Date.now() + 90_000;
-    const healthStart = Date.now();
     while (Date.now() < deadline) {
       try {
         const h = await fetchJson(`${base}${healthPath}`);
-        if (h.status === 200 && h.json?.version) {
-          healthy = h.json;
-          console.error(`[oc-test] healthy after ${Date.now() - healthStart}ms: ${h.json.version}`);
-          break;
-        }
+        if (h.status === 200 && h.json?.version) { healthy = h.json; break; }
       } catch { /* not up yet */ }
       await new Promise((r) => setTimeout(r, 1000));
     }
