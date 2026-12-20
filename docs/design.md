@@ -39,21 +39,35 @@ flowchart LR
 
   LOAD --> STATE["Compiled guards, unmatched mode, warnings, errors"]
 
-  STATE --> EVAL["evaluateCommandString()"]
-  STATE --> SHIMS["materializeShims()"]
+  STATE --> RUNTIME["createRuntime(): immutable runtime context"]
+  STATE --> EVAL["evaluateCommandString() adapter"]
+  STATE --> ARGVADAPTER["evaluateArgv() adapter"]
   STATE --> EXPORT["exportNonoProfile()"]
 
-  EVAL --> V2P["V2 permission.evaluate"]
-  EVAL --> V2T["V2 tool.execute.before"]
-  EVAL --> V2S["V2 shell.create.before"]
-  EVAL --> V1T["V1 tool.execute.before"]
+  RUNTIME --> HOOKS["registerShellHooks() host-neutral handlers"]
+  RUNTIME --> SHIMS["materializeShims() and runtime.injectShims()"]
+  RUNTIME --> TOOLS["sub_sandbox_why tool"]
+  RUNTIME --> REPORT["runtime.deny() via verdict helpers"]
+
+  HOOKS --> V2P["V2 permission.evaluate"]
+  HOOKS --> V2T["V2 tool.execute.before"]
+  HOOKS --> V2S["V2 shell.create.before"]
+  HOOKS --> V1T["V1 tool.execute.before"]
+  HOOKS --> V1E["V1 shell.env"]
+
   EVAL --> CLI["sub-sandbox why"]
-  EVAL --> TOOLS["sub_sandbox_why tool"]
-  EVAL --> CORE["evaluateGuardTokens() shared guard core"]
+  EVAL --> CORE["evaluateGuardTokens() shared policy engine"]
+  ARGVADAPTER --> CORE
 
   SHIMS --> PATH["Shim directory prepended to PATH"]
   SHIMS --> ARGV["bin/shim.js evaluateArgv() at call time"]
-  ARGV --> CORE
+  ARGV --> ARGVADAPTER
+  ARGV --> REPORT
+
+  V2P --> REPORT
+  V2T --> REPORT
+  V2S --> REPORT
+  V1T --> REPORT
 
   EXPORT --> NONO["nono profile command_policies"]
 
@@ -63,14 +77,16 @@ flowchart LR
   classDef nono fill:#cffafe,stroke:#0e7490,stroke-width:1.5px,color:#083344
 
   class PERM,OPTS,PROFILE,EXT input
-  class LOAD,STATE,EVAL,V2P,V2T,V2S,V1T,CLI,TOOLS,CORE process
+  class LOAD,STATE,RUNTIME,HOOKS,EVAL,ARGVADAPTER,V2P,V2T,V2S,V1T,V1E,CLI,TOOLS,CORE,REPORT process
   class SHIMS,PATH,ARGV alias
   class EXPORT,NONO nono
 
   style Inputs fill:#fffbeb,stroke:#a16207,color:#422006
 ```
 
-The plugin loads configuration once at startup through the shared `createRuntime()` helper. Each hook and tool call evaluates against the same compiled guard array. The alias runner reads a serialized copy of that state from its temporary config file.
+The plugin loads configuration once at startup through `createRuntime(options, cwd, env)` in `src/runtime.js`. The runtime is an immutable context with compiled guards, unmatched mode, working directory, misconfiguration state, errors and warnings, reporter, and shim instance. Its public surface is `evaluateCommand()`, `evaluateArgv()`, `deny()`, `injectShims()`, and `dispose()`. Host hooks and read-only tools evaluate against that same context, and the alias runner reads a serialized copy of the guards and unmatched mode from its temporary config file.
+
+The policy model has one compiler, one verdict engine in `evaluateGuardTokens()`, and two input adapters. `evaluateCommandString()` parses shell syntax and detects nested or compound commands. `evaluateArgv()` validates the exact runtime command and arguments. Both delegate guard matching, executable checks, and deny/allow decisions to the shared engine.
 
 ## Configuration loading
 
@@ -80,11 +96,11 @@ The plugin loads configuration once at startup through the shared `createRuntime
 2. Plugin option entries in `options.guards`. Entries are guard pattern strings or explicit guard objects.
 3. OpenCode shell permission rules found in global and ancestor `opencode.json` and `opencode.jsonc` files. Last matching rule wins for identical resources, and each effective allow or deny resource becomes a guard. `fromPermissions: false` disables this source.
 
-A broken profile, invalid explicit guard, or invalid unmatched mode adds to `errors`. `buildState()` then marks the state `broken`, and `makeEvaluator()` denies every shell command with code `misconfigured`. Invalid permissions produce warnings and are skipped instead of breaking the whole state.
+A broken profile, invalid explicit guard, or invalid unmatched mode adds to `errors`. `createRuntime()` marks the state `broken`; `runtime.evaluateCommand()` and `runtime.evaluateArgv()` deny every command with code `misconfigured`, and hook callbacks route the denial through `runtime.deny()`. Invalid permissions produce warnings and are skipped instead of breaking the whole state.
 
 ## Guard evaluation pipeline
 
-`evaluateCommandString()` in `src/guard.js` is the shared decision engine for hooks, the CLI, and the tools. `parseShell()` in `src/shell.js` splits the command line into simple commands. The parser handles quotes, substitutions, heredocs, wrappers, and control-flow keywords. It is conservative: unreachable branches are still checked.
+`evaluateCommandString()` in `src/guard.js` is the command-string input adapter for hooks, the CLI, and the tools. `parseShell()` in `src/shell.js` splits the command line into simple commands. The parser handles quotes, substitutions, heredocs, wrappers, and control-flow keywords. It is conservative: unreachable branches are still checked. The adapter resolves each subcommand and passes its tokens to `evaluateGuardTokens()` in `src/guard.js`, which owns deny-first ordering, guard matching, executable pinning, required-flag checks, deny rules, and the unmatched default. `evaluateArgv()` is the second input adapter and uses the same engine for the exact argv received by the alias runner.
 
 ```mermaid
 flowchart TD
@@ -158,13 +174,13 @@ Path variants are normalized before the command base is matched. `/usr/bin/mycom
 
 ### OpenCode 2.x
 
-`setupV2()` registers three enforcement layers and three read-only tools.
+`setupV2()` constructs the runtime and registers three enforcement layers and three read-only tools. Host-specific registration callbacks feed `registerShellHooks()` in `src/hooks.js`, which supplies the shared handlers. Each handler adapts the host event into `runtime.evaluateCommand()` and routes denials through `runtime.deny()`.
 
 The permission layer runs first. `permission.evaluate` denies violating shell resources. A guard denial cannot be approved past in the OpenCode prompt because the hook changes the effect to `deny`.
 
 The tool layer runs next. `tool.execute.before` sees the raw shell tool input and evaluates the full command string again. This catches compound commands whose subcommands were split before the permission layer, such as `cd /tmp && mycommand --parameter=evil`.
 
-The shell creation layer runs last. `shell.create.before` covers direct session-shell calls that bypass the other two hooks on V2. It also prepends the shim directory to `event.env.PATH` for every shell it creates.
+The shell creation layer runs last. `shell.create.before` covers direct session-shell calls that bypass the other two hooks on V2. It also calls `runtime.injectShims()` to prepend the shim directory to `event.env.PATH` for every shell it creates.
 
 ```mermaid
 %%{init: {"themeVariables": {"noteBkgColor": "#fef9c3", "noteBorderColor": "#a16207", "noteTextColor": "#422006"}}}%%
@@ -200,7 +216,7 @@ sequenceDiagram
             OC-->>Agent: blocked before shell creation
         else passes
             OC->>SB: shell.create.before
-            SB->>SB: evaluateCommandString(), prepend shim directory to PATH
+            SB->>SB: runtime.evaluateCommand(), inject shim directory into PATH
             alt guard denies
                 SB-->>OC: throw Error
             else passes
@@ -235,7 +251,7 @@ sequenceDiagram
     User->>SESSION: ! mycommand --parameter=evil
     Note over SESSION,SB: V2 direct session-shell call bypasses permission and tool hooks
     SESSION->>SB: shell.create.before(command, env)
-    SB->>SB: evaluateCommandString(command)
+    SB->>SB: runtime.evaluateCommand(command)
     alt denied
         SB-->>SESSION: throw Error
         SESSION-->>User: command blocked before spawn
@@ -246,11 +262,11 @@ sequenceDiagram
     end
 ```
 
-On OpenCode 1.x the same `/session/:id/shell` endpoint reaches `tool.execute.before` in the tested host flow. The V1 `shell.env` hook injects the alias `PATH`. That flow is covered by `test/integration/opencode-binary.test.js` when `OPENCODE_BIN` is set.
+On OpenCode 1.x the same `/session/:id/shell` endpoint reaches `tool.execute.before` in the tested host flow. The V1 `shell.env` hook injects the alias `PATH`. That flow is covered by `test/integration/opencode-binary.test.js` when `OPENCODE_BIN` is set. The same suite also drives the V2 `/api/session` and `/api/shell` endpoints against a real OpenCode 2.x server; CI runs it against the pinned 1.19.6 and 2.6.5 container images.
 
 ### OpenCode 1.x
 
-`serverV1()` returns `tool.execute.before` for enforcement and `shell.env` for `PATH` injection. It has no permission evaluate equivalent. Custom `sub_sandbox_*` tools are registered only when `@opencode-ai/plugin` resolves, and enforcement never depends on that import.
+`serverV1()` constructs the same runtime and registers `tool.execute.before` for enforcement and `shell.env` for `PATH` injection through `registerShellHooks()`. Its registration callbacks adapt the V1 hook shapes into the shared handlers. It has no permission evaluate equivalent. Custom `sub_sandbox_*` tools are registered only when `@opencode-ai/plugin` resolves, and enforcement never depends on that import. V1 and V2 share runtime construction, shim materialization, PATH injection, verdict evaluation, session reporting, and disposal.
 
 ```mermaid
 flowchart LR
@@ -274,14 +290,14 @@ flowchart LR
 
 Shell script files are never read, parsed, or evaluated. Instead, every guarded command name gets an executable wrapper in a private temporary shim directory. The plugin prepends that directory to `PATH` through `shell.create.before` on V2 or `shell.env` on V1. When a script resolves a guarded command through `PATH`, the shell executes the wrapper first.
 
-The wrapper is a short `/bin/sh` script:
+The wrapper is a short `/bin/sh` script that only invokes the Node runtime with the shared config path, the original command name, and the original argv:
 
 ```sh
 #!/bin/sh
 exec '<runtime>' '<repo>/bin/shim.js' '<configPath>' '<command>' "$@"
 ```
 
-`bin/shim.js` reads the serialized guard config and evaluates the final argv with `evaluateArgv()` in `src/guard.js`. Both `evaluateCommandString()` for direct command lines and `evaluateArgv()` for alias calls use the same shared guard evaluator in `src/guard.js`. The deny-first order and guard checks live in one place.
+`bin/shim.js` owns the alias behavioral logic. It reads the serialized `ShimRuntimeConfig` (`guards`, `unmatched`, `cwd`, `shimDir`, `report`), resolves the intended binary, and evaluates the final argv with `evaluateArgv()` in `src/guard.js`. Both `evaluateCommandString()` for direct command lines and `evaluateArgv()` for alias calls are thin input adapters over `evaluateGuardTokens()` in `src/guard.js`. The deny-first order and guard checks live in one place. Denial messages and report event fields come from the shared helpers in `src/verdict.js`; the shim converts the returned denial error into exit code 126.
 
 ```mermaid
 %%{init: {"themeVariables": {"noteBkgColor": "#fef9c3", "noteBorderColor": "#a16207", "noteTextColor": "#422006"}}}%%
@@ -331,6 +347,7 @@ A deny rule blocks a script invocation through the same wrapper. `materializeShi
 
 The runner also handles these details.
 
+- The wrapper invokes a Node/Bun runtime resolved by `resolveRuntimePath()`. Inside a compiled Bun executable such as OpenCode's bundled CLI, runtime resolution skips `process.execPath` and looks for `node` or `bun` on `PATH`.
 - It resolves the real binary with the shim directory removed from `PATH`, so the wrapper cannot recurse into itself.
 - It honors a guard's pinned `executable` string and reports that path to `evaluateArgv()` so executable and `sha256` checks compare the real binary.
 - It uses the caller's current working directory, so a script that changes directory still reaches the intended binary in that directory.
@@ -371,7 +388,7 @@ flowchart LR
   class EVENTS,SUMMARY,CLI input
 ```
 
-Hook denials record `permission.evaluate`, `tool.execute.before`, or `shell.create.before`. The PATH alias records `alias` denials from `bin/shim.js` directly into the same append-only JSONL log. Each event includes time, session ID, command, working directory, reason code, reason, and redacted command metadata. Reporting failures log a warning and never alter a guard decision.
+Hook denials record `permission.evaluate`, `tool.execute.before`, or `shell.create.before` through `runtime.deny()`. The PATH alias records `alias` denials from `bin/shim.js` directly into the same append-only JSONL log. Both paths use the shared `verdictMessage()`, `recordVerdict()`, and `applyVerdict()` helpers in `src/verdict.js` and the shared reason extraction in `src/report.js`, so every layer records the same reason code, reason, command name, and guard metadata. Each event includes time, session ID, command, working directory, reason code, reason, and redacted command metadata. Reporting failures log a warning and never alter a guard decision.
 
 V2 subscribes to session execution events and `session.deleted`; V1 handles `session.idle`, idle `session.status`, `session.deleted`, and `dispose`. Finalization writes `session.json` atomically for sessions with denials. `sub-sandbox report` reads finalized `session.json` files and folds `audit-events.ndjson` for live or unfinalized sessions. Options live under `sessionReport`: `enabled`, `dir`, `emit`, `emitOn`, `redactArgs`, and `maxCommandLength`.
 

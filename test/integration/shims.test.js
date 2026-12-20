@@ -130,6 +130,28 @@ test("allow rule: script invoking wrong value is denied by alias; mandatory valu
   }
 });
 
+test("alias coverage stops at PATH: absolute path and PATH override bypass the shim", () => {
+  const f = fixture([
+    { action: "shell", resource: "mycommand * --parameter=value1", effect: "allow" },
+  ], "alias-bypass");
+  try {
+    const absoluteBinary = join(f.root, "real-bin", "mycommand");
+    f.writeScript("absolute.sh", `${JSON.stringify(absoluteBinary)} --parameter=evil`);
+    const absolute = f.runScript("absolute.sh");
+    assert.equal(absolute.status, 0, absolute.stderr);
+    assert.match(absolute.stdout, /ran:--parameter=evil/);
+
+    const realBin = join(f.root, "real-bin");
+    f.writeScript("path-override.sh", `PATH=${JSON.stringify(realBin)}:${JSON.stringify(process.env.PATH ?? "")}; mycommand --parameter=evil`);
+    const overridden = f.runScript("path-override.sh");
+    assert.equal(overridden.status, 0, overridden.stderr);
+    assert.match(overridden.stdout, /ran:--parameter=evil/);
+    assert.equal(readFileSync(f.marker, "utf8").trim().split("\n").length, 2);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("alias denial appends a report event with the session ID", () => {
   const root = mkdtempSync(join(tmpdir(), "sub-sandbox-alias-report-"));
   const realBin = join(root, "real-bin");

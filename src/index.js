@@ -23,57 +23,35 @@
 // argv (why semantics) before exec'ing the intended binary. Shell script
 // contents are never read or evaluated.
 
-import { loadGuardConfig } from "./config.js";
-import { describeGuard, evaluateCommandString, formatWhy } from "./guard.js";
+import { describeGuard, formatWhy } from "./guard.js";
+import { registerShellHooks } from "./hooks.js";
 import { exportNonoProfile } from "./nono.js";
-import { createReporter } from "./report.js";
-import { materializeShims, prependShimToPath } from "./shims.js";
+import { attachRuntimeAbort, createRuntime, runtimeState } from "./runtime.js";
 
 const PLUGIN_ID = "sub-sandbox";
 
-function verdictMessage(verdict) {
-  const first = verdict.reasons.find((r) => r.code !== "guard_match");
-  const code = first?.code ?? "denied";
-  const msg = first?.message ?? "guard denied this command";
-  return `[sub-sandbox] denied (${code}): ${msg}`;
-}
-
-function buildState(options, cwd, env = process.env) {
-  const loaded = loadGuardConfig({ options: options ?? {}, cwd, env });
-  const broken = loaded.errors.length > 0;
-  if (broken) {
-    console.error(`[sub-sandbox] misconfigured, denying shell commands: ${loaded.errors.join("; ")}`);
+function resolveV1ToolModule() {
+  try {
+    if (typeof import.meta.resolve === "function") return import.meta.resolve("@opencode-ai/plugin");
+  } catch {
+    return null;
   }
-  for (const w of loaded.warnings) console.error(`[sub-sandbox] warning: ${w}`);
-  return { ...loaded, broken, cwd };
+  return "@opencode-ai/plugin";
 }
 
-function createRuntime(options, cwd, env = process.env) {
-  const state = buildState(options, cwd, env);
-  const report = createReporter(options?.sessionReport, { env, cwd });
-  state.report = report;
-  state.shims = materializeShims({ guards: state.guards, unmatched: state.unmatched, cwd, env, report: report.shimConfig });
-  return { state, evaluate: makeEvaluator(state) };
-}
-
-function makeEvaluator(state) {
-  return (input) => {
-    if (state.broken) {
-      return {
-        status: "denied",
-        reasons: [{ code: "misconfigured", message: `sub-sandbox configuration is invalid: ${state.errors.join("; ")}` }],
-        subcommands: [],
-      };
-    }
-    return evaluateCommandString(input, state.guards, { unmatched: state.unmatched, cwd: state.cwd });
-  };
-}
-
-function injectShimEnv(container, shimDir, sessionID) {
-  if (!container) return;
-  if (!container.env || typeof container.env !== "object") container.env = {};
-  container.env.PATH = prependShimToPath(container.env.PATH ?? process.env.PATH ?? "", shimDir);
-  if (typeof sessionID === "string" && sessionID) container.env.SUB_SANDBOX_SESSION_ID = sessionID;
+async function importWithTimeout(specifier, timeoutMs) {
+  let timer;
+  try {
+    return await Promise.race([
+      import(specifier),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`timed out loading ${specifier}`)), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function sessionIDFromEvent(event) {
@@ -81,14 +59,11 @@ function sessionIDFromEvent(event) {
   return data?.sessionID ?? data?.sessionId ?? event?.sessionID ?? event?.properties?.sessionID ?? null;
 }
 
-function sessionIDFromShellEvent(event) {
-  return event?.sessionID ?? event?.env?.OPENCODE_SESSION_ID ?? event?.env?.SUB_SANDBOX_SESSION_ID ?? null;
-}
-
-function handleSessionEvent(report, type, sessionID) {
-  if (!report || !sessionID) return;
+function handleSessionEvent(runtime, type, sessionID) {
+  const reporter = runtimeState(runtime).reporter;
+  if (!reporter || !sessionID) return;
   if (type === "session.deleted") {
-    report.flushSession(sessionID, { finalized: true, emitKind: "session" });
+    reporter.flushSession(sessionID, { finalized: true, emitKind: "session" });
     return;
   }
   if (
@@ -98,29 +73,12 @@ function handleSessionEvent(report, type, sessionID) {
     type === "session.execution.failed" ||
     type === "session.execution.interrupted"
   ) {
-    report.flushSession(sessionID, { finalized: false, emitKind: "turn" });
+    reporter.flushSession(sessionID, { finalized: false, emitKind: "turn" });
   }
 }
 
-function recordDenied(verdict, report, details) {
-  if (verdict.status !== "denied") return false;
-  report?.recordDenial({ verdict, ...details });
-  return true;
-}
-
-function denyOrThrow(verdict, report, details) {
-  if (!recordDenied(verdict, report, details)) return;
-  throw new Error(verdictMessage(verdict));
-}
-
-async function finalizeRuntime(state, eventAbort = null) {
-  eventAbort?.abort();
-  await state.report.flushAll({ finalized: true, emitKind: "shutdown" });
-  state.shims.cleanup();
-}
-
-function whyContent(evaluate, command, json) {
-  return formatWhy(String(command), evaluate(String(command)), { json: json === true });
+function whyContent(runtime, command, json) {
+  return formatWhy(String(command), runtime.evaluateCommand(String(command)), { json: json === true });
 }
 
 function exportContent(state, input) {
@@ -155,53 +113,15 @@ const GUARDS_DESCRIPTION =
 
 async function setupV2(ctx) {
   const cwd = ctx.location?.directory || process.cwd();
-  const { state, evaluate } = createRuntime(ctx.options ?? {}, cwd);
+  const runtime = createRuntime(ctx.options ?? {}, cwd);
+  const state = runtimeState(runtime);
 
-  try {
-    await ctx.permission.hook("evaluate", (event) => {
-      if (event.action !== "shell" && event.action !== "bash") return;
-      for (const resource of event.resources ?? []) {
-        if (typeof resource !== "string") continue;
-        const verdict = evaluate(resource);
-        if (recordDenied(verdict, state.report, { sessionID: event.sessionID, layer: "permission.evaluate", command: resource, cwd: state.cwd })) {
-          event.effect = "deny";
-          event.message = verdictMessage(verdict);
-          return;
-        }
-      }
-    });
-  } catch (e) {
-    console.error(`[sub-sandbox] could not register permission hook: ${e.message}`);
-  }
-
-  try {
-    await ctx.tool.hook("execute.before", (event) => {
-      if (event.tool !== "shell" && event.tool !== "bash") return;
-      const input = event.input && typeof event.input === "object" ? event.input : {};
-      const cmd = input.command ?? input.cmd;
-      if (typeof cmd !== "string") return;
-      denyOrThrow(evaluate(cmd), state.report, { sessionID: event.sessionID, layer: "tool.execute.before", command: cmd, cwd: state.cwd });
-    });
-  } catch (e) {
-    console.error(`[sub-sandbox] could not register tool hook: ${e.message}`);
-  }
-
-  // Third layer: shell creation. Direct session-shell calls
-  // (POST /api/session/{id}/shell) bypass permission and tool hooks on V2
-  // but still pass through shell creation, so a throw here blocks them.
-  // The same hook prepends the alias/shim directory to PATH so guarded
-  // commands called from inside shell scripts hit the guard wrapper.
-  try {
-    await ctx.shell.hook("create.before", (event) => {
-      const sessionID = sessionIDFromShellEvent(event);
-      if (event && state.shims.dir) injectShimEnv(event, state.shims.dir, sessionID);
-      const cmd = event?.command;
-      if (typeof cmd !== "string" || !cmd) return;
-      denyOrThrow(evaluate(cmd), state.report, { sessionID, layer: "shell.create.before", command: cmd, cwd: state.cwd });
-    });
-  } catch (e) {
-    console.error(`[sub-sandbox] could not register shell hook: ${e.message}`);
-  }
+  await registerShellHooks({
+    runtime,
+    beforePermission: (handler) => ctx.permission.hook("evaluate", handler),
+    beforeTool: (handler) => ctx.tool.hook("execute.before", handler),
+    beforeShell: (handler) => ctx.shell.hook("create.before", handler),
+  });
 
   try {
     await ctx.tool.transform((editor) => {
@@ -217,7 +137,7 @@ async function setupV2(ctx) {
           required: ["command"],
           additionalProperties: false,
         },
-        execute: async (input) => ({ content: whyContent(evaluate, input.command, input.json) }),
+        execute: async (input) => ({ content: whyContent(runtime, input.command, input.json) }),
       });
       editor.add({
         name: "sub_sandbox_export_nono",
@@ -243,10 +163,9 @@ async function setupV2(ctx) {
     console.error(`[sub-sandbox] could not register tools: ${e.message}`);
   }
 
-  let eventAbort = null;
   if (ctx.event && typeof ctx.event.subscribe === "function") {
     const controller = new AbortController();
-    eventAbort = controller;
+    attachRuntimeAbort(runtime, controller);
     void (async () => {
       try {
         const stream = ctx.event.subscribe({
@@ -255,7 +174,7 @@ async function setupV2(ctx) {
         });
         for await (const event of stream) {
           if (!event || typeof event.type !== "string") continue;
-          handleSessionEvent(state.report, event.type, sessionIDFromEvent(event));
+          handleSessionEvent(runtime, event.type, sessionIDFromEvent(event));
         }
       } catch (e) {
         if (!controller.signal.aborted) console.error(`[sub-sandbox] session event stream error: ${e.message}`);
@@ -263,69 +182,79 @@ async function setupV2(ctx) {
     })();
   }
 
-  return () => finalizeRuntime(state, eventAbort);
+  return () => runtime.dispose();
 }
 
 async function serverV1(input, options) {
   const cwd = input?.directory || input?.workdir || process.cwd();
   const opts = options && typeof options === "object" ? options : {};
-  const { state, evaluate } = createRuntime(opts, cwd);
+  const runtime = createRuntime(opts, cwd);
+  const state = runtimeState(runtime);
+  const hooks = {};
 
-  const hooks = {
-    "tool.execute.before": async (toolInput, output) => {
-      const toolId = toolInput?.tool;
-      if (toolId !== "bash" && toolId !== "shell") return;
-      const cmd = output?.args?.command ?? output?.args?.cmd;
-      if (typeof cmd !== "string") return;
-      denyOrThrow(evaluate(cmd), state.report, { sessionID: toolInput?.sessionID, layer: "tool.execute.before", command: cmd, cwd: state.cwd });
+  await registerShellHooks({
+    runtime,
+    beforeTool: (handler) => {
+      hooks["tool.execute.before"] = async (toolInput, output) => {
+        const cmd = output?.args?.command ?? output?.args?.cmd;
+        return handler({
+          tool: toolInput?.tool,
+          sessionID: toolInput?.sessionID,
+          input: { command: cmd },
+        });
+      };
     },
     // PATH alias injection so commands invoked inside shell scripts hit the
     // guard wrapper instead of the raw binary.
-    "shell.env": (input, output) => {
-      injectShimEnv(output, state.shims.dir, input?.sessionID);
+    injectShellEnv: (handler) => {
+      hooks["shell.env"] = (envInput, output) => handler(output, envInput?.sessionID);
     },
-    event: async (payload) => {
-      const event = payload?.event;
-      if (!event || typeof event.type !== "string") return;
-      if (event.type === "session.status") {
-        const status = event.properties?.status;
-        if (!(status === "idle" || status?.type === "idle")) return;
-      }
-      handleSessionEvent(state.report, event.type, sessionIDFromEvent(event));
-    },
-    dispose: () => finalizeRuntime(state),
+  });
+
+  hooks.event = async (payload) => {
+    const event = payload?.event;
+    if (!event || typeof event.type !== "string") return;
+    if (event.type === "session.status") {
+      const status = event.properties?.status;
+      if (!(status === "idle" || status?.type === "idle")) return;
+    }
+    handleSessionEvent(runtime, event.type, sessionIDFromEvent(event));
   };
+  hooks.dispose = () => runtime.dispose();
 
   // Best-effort V1 custom tools (the helper module is host-provided in
   // .opencode/plugin installs; when it cannot be resolved, the CLI covers
   // `why`/`export` for V1 users).
   try {
-    const mod = await import("@opencode-ai/plugin");
-    const tool = mod.tool;
-    if (tool && typeof tool === "function" && tool.schema) {
-      hooks.tool = {
-        sub_sandbox_why: tool({
-          description: WHY_DESCRIPTION,
-          args: {
-            command: tool.schema.string().describe("Shell command line to check"),
-            json: tool.schema.boolean().optional().describe("Return machine-readable JSON"),
-          },
-          execute: async (args) => whyContent(evaluate, args.command, args.json),
-        }),
-        sub_sandbox_export_nono: tool({
-          description: EXPORT_DESCRIPTION,
-          args: {
-            name: tool.schema.string().optional().describe("Profile name (meta.name)"),
-            withNotes: tool.schema.boolean().optional().describe("Include export notes"),
-          },
-          execute: async (args) => exportContent(state, args ?? {}),
-        }),
-        sub_sandbox_guards: tool({
-          description: GUARDS_DESCRIPTION,
-          args: {},
-          execute: async () => guardsContent(state),
-        }),
-      };
+    const specifier = resolveV1ToolModule();
+    if (specifier) {
+      const mod = await importWithTimeout(specifier, 2000);
+      const tool = mod.tool;
+      if (tool && typeof tool === "function" && tool.schema) {
+        hooks.tool = {
+          sub_sandbox_why: tool({
+            description: WHY_DESCRIPTION,
+            args: {
+              command: tool.schema.string().describe("Shell command line to check"),
+              json: tool.schema.boolean().optional().describe("Return machine-readable JSON"),
+            },
+            execute: async (args) => whyContent(runtime, args.command, args.json),
+          }),
+          sub_sandbox_export_nono: tool({
+            description: EXPORT_DESCRIPTION,
+            args: {
+              name: tool.schema.string().optional().describe("Profile name (meta.name)"),
+              withNotes: tool.schema.boolean().optional().describe("Include export notes"),
+            },
+            execute: async (args) => exportContent(state, args ?? {}),
+          }),
+          sub_sandbox_guards: tool({
+            description: GUARDS_DESCRIPTION,
+            args: {},
+            execute: async () => guardsContent(state),
+          }),
+        };
+      }
     }
   } catch {
     // V1 tools unavailable in this host; enforcement hook above still applies.

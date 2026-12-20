@@ -29,12 +29,33 @@ function isExecutableFile(path) {
   }
 }
 
+function isCompiledBunExecutable(proc) {
+  const bun = proc.bun;
+  if (bun && typeof bun.isStandaloneExecutable === "boolean") return bun.isStandaloneExecutable;
+  const main = typeof bun?.main === "string" ? bun.main : proc.argv?.[1];
+  return typeof main === "string" && (
+    main.startsWith("/$bunfs/") ||
+    main.startsWith("$bunfs") ||
+    /^[A-Za-z]:[\\/]~BUN[\\/]/.test(main)
+  );
+}
+
 // A JavaScript runtime capable of running bin/shim.js. Under Node that is
-// the current executable; under other hosts, look for node/bun on PATH.
-function resolveRuntimePath(env = process.env) {
-  const exec = process.execPath;
-  if (process.versions?.node && exec) return exec;
-  const names = process.versions?.bun ? ["bun", "node"] : ["node", "bun"];
+// the current executable; under plain Bun it is the bun executable. A
+// compiled Bun binary (such as a bundled CLI) cannot run an external script,
+// so fall back to node/bun on PATH instead of picking process.execPath.
+export function resolveRuntimePath(env = process.env, proc = {
+  execPath: process.execPath,
+  versions: process.versions,
+  argv: process.argv,
+  bun: globalThis.Bun,
+}) {
+  const exec = proc.execPath;
+  const bun = Boolean(proc.versions?.bun);
+  const compiledBun = bun && isCompiledBunExecutable(proc);
+  if (!bun && proc.versions?.node && exec) return exec;
+  if (bun && exec && !compiledBun) return exec;
+  const names = bun && !compiledBun ? ["bun", "node"] : ["node", "bun"];
   for (const dir of String(env.PATH ?? "").split(delimiter)) {
     if (!dir) continue;
     for (const name of names) {
@@ -42,7 +63,8 @@ function resolveRuntimePath(env = process.env) {
       if (isExecutableFile(candidate)) return candidate;
     }
   }
-  return exec || "node";
+  if (bun && !compiledBun) return exec || "bun";
+  return "node";
 }
 
 export function prependShimToPath(pathValue, shimDir) {
@@ -73,7 +95,7 @@ export function materializeShims({ guards, unmatched = "allow", cwd = process.cw
   mkdirSync(dir);
   const configPath = join(rootDir, "shim-config.json");
   const resolvedRuntime = runtime ?? resolveRuntimePath(env);
-  const config = { guards, unmatched, cwd, shimDir: dir, command: commandNames, report };
+  const config = { guards, unmatched, cwd, shimDir: dir, report };
   writeFileSync(configPath, JSON.stringify(config, null, 2));
 
   const files = [];

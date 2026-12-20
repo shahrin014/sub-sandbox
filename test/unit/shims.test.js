@@ -4,12 +4,12 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadPermissions } from "../scenarios/helpers.js";
 import { compileExplicitGuard, evaluateArgv, evaluateCommandString, formatWhy } from "../../src/guard.js";
-import { materializeShims, prependShimToPath } from "../../src/shims.js";
+import { materializeShims, prependShimToPath, resolveRuntimePath } from "../../src/shims.js";
 
 test("evaluateArgv: explicit deny rule denies that argv, blanket-allow passes the rest", () => {
   const cwd = mkdtempSync(join(tmpdir(), "sub-sandbox-shim-unit-"));
@@ -80,6 +80,49 @@ test("direct command strings and shim argv share identical guard decisions", () 
       direct.reasons.map((r) => r.code),
       c.argv.join(" "),
     );
+  }
+});
+
+test("resolveRuntimePath: Node, plain Bun, and compiled Bun executables", () => {
+  const root = mkdtempSync(join(tmpdir(), "sub-sandbox-runtime-"));
+  const nodePath = join(root, "node");
+  writeFileSync(nodePath, "#!/bin/sh\nexit 0\n");
+  chmodSync(nodePath, 0o755);
+  try {
+    assert.equal(
+      resolveRuntimePath({ PATH: "" }, { execPath: "/opt/node", versions: { node: "22.0.0" }, argv: ["/opt/node"], bun: undefined }),
+      "/opt/node",
+    );
+    assert.equal(
+      resolveRuntimePath({ PATH: "" }, { execPath: "/usr/bin/bun", versions: { bun: "1.4.0" }, argv: ["/usr/bin/bun", "script.js"], bun: { main: "/app/script.js" } }),
+      "/usr/bin/bun",
+    );
+    assert.equal(
+      resolveRuntimePath(
+        { PATH: root },
+        {
+          execPath: "/usr/local/bin/opencode",
+          versions: { bun: "1.4.0", node: "26.0.0" },
+          argv: ["/usr/local/bin/opencode", "/$bunfs/root/cli.js"],
+          bun: { main: "/$bunfs/root/cli.js", isStandaloneExecutable: true },
+        },
+      ),
+      nodePath,
+    );
+    assert.equal(
+      resolveRuntimePath(
+        { PATH: "" },
+        {
+          execPath: "/usr/local/bin/opencode",
+          versions: { bun: "1.4.0", node: "26.0.0" },
+          argv: ["/usr/local/bin/opencode", "/$bunfs/root/cli.js"],
+          bun: { main: "/$bunfs/root/cli.js", isStandaloneExecutable: true },
+        },
+      ),
+      "node",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
