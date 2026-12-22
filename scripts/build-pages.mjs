@@ -82,9 +82,23 @@ function rewriteLinks(html) {
   )
 }
 
+// marked emits no heading ids; add GitHub-style slug ids so contents
+// links (notably the Tests page chapters) resolve. The slug rule here
+// matches slugifyHeading in scripts/test-catalog.mjs.
+function addHeadingIds(html) {
+  const seen = new Map()
+  return html.replace(/<h([1-6])>([\s\S]*?)<\/h\1>/g, (whole, level, inner) => {
+    const text = inner.replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    const base = text.toLowerCase().trim().replace(/[^\w\s-]/g, "").replace(/\s+/g, "-") || "section"
+    const count = seen.get(base) ?? 0
+    seen.set(base, count + 1)
+    return `<h${level} id="${count ? `${base}-${count}` : base}">${inner}</h${level}>`
+  })
+}
+
 function render(markdown, { title, current, depth }) {
   const prefix = depth ? "../".repeat(depth) : ""
-  const body = rewriteLinks(marked.parse(markdown, { gfm: true }))
+  const body = addHeadingIds(rewriteLinks(marked.parse(markdown, { gfm: true })))
   const links = [
     { label: "Home", href: `${prefix}${site.home}` },
     ...site.docs.map((doc) => ({ label: doc.label, href: `${prefix}${doc.href}` })),

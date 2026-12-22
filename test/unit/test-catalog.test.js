@@ -1,14 +1,15 @@
 // Contract tests for the Tests page catalog (scripts/test-catalog.mjs):
-// the suite itself is the documentation source, so every test file must
-// contribute extractable, unique behavioral names, and the rendered
-// page must carry all of them.
+// the suite itself is the documentation source, organized into areas.
+// Every test file must contribute unique extractable behavioral names
+// and an area assignment, no area may point at a missing file, and the
+// rendered page must carry every name under its area chapter.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectTestCatalog, renderTestsMarkdown } from "../../scripts/test-catalog.mjs";
+import { collectTestCatalog, organizeTestCatalog, renderTestsMarkdown, TEST_AREAS } from "../../scripts/test-catalog.mjs";
 
 const repoTestRoot = join(import.meta.dirname, "..");
 
@@ -37,15 +38,39 @@ test("catalog covers every test file with unique extractable names", () => {
   }
 });
 
-test("rendered Tests markdown carries every catalogued name", () => {
+test("every real test file is assigned to exactly one area and no assignment is stale", () => {
+  const catalog = collectTestCatalog(repoTestRoot);
+  const catalogued = new Set(catalog.map((entry) => entry.file));
+  const assigned = TEST_AREAS.flatMap((area) => area.files);
+  assert.equal(new Set(assigned).size, assigned.length, "no file is assigned twice");
+  for (const file of assigned) {
+    assert.ok(catalogued.has(file), `area assignment ${file} exists in the tree`);
+    assert.ok(existsSync(join(repoTestRoot, file)), `area assignment ${file} exists on disk`);
+  }
+  const areas = organizeTestCatalog(catalog);
+  assert.ok(!areas.some((area) => area.title === "Other tests"), "no unassigned files on the real tree");
+  assert.deepEqual(
+    areas.map((a) => a.title),
+    TEST_AREAS.map((a) => a.title),
+    "all documentation areas are present in taxonomy order",
+  );
+});
+
+test("rendered Tests markdown carries every name under its area chapter", () => {
   const catalog = collectTestCatalog(repoTestRoot);
   const markdown = renderTestsMarkdown(catalog);
   assert.match(markdown, /^# Tests$/m);
+  assert.match(markdown, /^## Contents$/m);
+  assert.match(markdown, /^## Summary$/m);
   for (const { file, tests } of catalog) {
-    assert.ok(markdown.includes(`## \`test/${file}\``), `heading for ${file}`);
+    assert.ok(markdown.includes(`### \`test/${file}\` (${tests.length} tests)`), `file section for ${file}`);
     for (const { name } of tests) {
       assert.ok(markdown.includes(name.replaceAll("`", "'")), `page carries "${name}"`);
     }
+  }
+  for (const area of TEST_AREAS) {
+    assert.ok(markdown.includes(area.title), `chapter for ${area.title}`);
+    assert.ok(markdown.includes(area.summary), `intro summary for ${area.title}`);
   }
 });
 
@@ -79,7 +104,8 @@ test("catalog extraction handles nested trees, quote styles, and skips non-test 
   });
   assert.ok(!markdown.includes("empty.test.js"), "files without tests render no section");
   assert.ok(!markdown.includes("helper is not a suite"));
-  assert.match(markdown, /3 tests across 1 files/);
+  assert.match(markdown, /holds 3 tests across 1 files/);
+  assert.ok(markdown.includes("## 1. Other tests"), "unassigned files collect under Other tests");
   assert.ok(markdown.includes("[double quoted behavior](https://example.test/unit/a.test.js#L1)"));
-  assert.ok(markdown.includes("## `test/unit/a.test.js`"));
+  assert.ok(markdown.includes("### `test/unit/a.test.js` (3 tests)"));
 });
