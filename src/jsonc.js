@@ -1,10 +1,39 @@
 // JSONC -> JS value. Handles // and /* */ comments and trailing commas,
 // respecting string literals. Used for opencode.json(c) and profile files.
+//
+// parseJsoncWithAnnotations additionally records every block comment with
+// the object it attaches to: comments immediately before an object are
+// "leading" annotations for that object, comments inside an object are
+// "inside" annotations for that object, and comments that precede no
+// object (before a scalar, before a closing bracket, or after the top
+// level value) are "orphan" annotations with no target. The HTTP method
+// annotation support in src/http.js consumes this association; ordinary
+// comments carry no meaning outside that feature.
 
 export function parseJsonc(text, filename = "<jsonc>") {
+  return parseInternal(text, filename).value;
+}
+
+export function parseJsoncWithAnnotations(text, filename = "<jsonc>") {
+  return parseInternal(text, filename);
+}
+
+function parseInternal(text, filename) {
   const s = String(text);
   let i = 0;
+  const annotations = [];
+  let pending = [];
   const err = (msg) => new Error(`${filename}: ${msg} (at offset ${i})`);
+
+  function collectPending(target, kind) {
+    for (const c of pending.splice(0)) {
+      annotations.push({ content: c.content, offset: c.offset, kind, target });
+    }
+  }
+
+  function orphanPending() {
+    collectPending(null, "orphan");
+  }
 
   function skipTrivia() {
     for (;;) {
@@ -16,6 +45,7 @@ export function parseJsonc(text, filename = "<jsonc>") {
       if (s.startsWith("/*", i)) {
         const j = s.indexOf("*/", i + 2);
         if (j === -1) throw err("unterminated block comment");
+        pending.push({ content: s.slice(i + 2, j), offset: i });
         i = j + 2;
         continue;
       }
@@ -54,19 +84,25 @@ export function parseJsonc(text, filename = "<jsonc>") {
   function parseObject() {
     const obj = {};
     i++; // {
+    collectPending(obj, "leading");
     skipTrivia();
+    collectPending(obj, "inside");
     if (s[i] === "}") { i++; return obj; }
     for (;;) {
       skipTrivia();
+      collectPending(obj, "inside");
       if (s[i] !== '"') throw err("object key must be a string");
       const key = parseString();
       skipTrivia();
+      collectPending(obj, "inside");
       if (s[i] !== ":") throw err("expected ':' in object");
       i++;
       obj[key] = parseValue();
       skipTrivia();
+      collectPending(obj, "inside");
       if (s[i] === ",") {
         i++; skipTrivia();
+        collectPending(obj, "inside");
         if (s[i] === "}") { i++; return obj; } // trailing comma
         continue;
       }
@@ -79,22 +115,29 @@ export function parseJsonc(text, filename = "<jsonc>") {
     const arr = [];
     i++; // [
     skipTrivia();
-    if (s[i] === "]") { i++; return arr; }
+    if (s[i] === "]") { orphanPending(); i++; return arr; }
     for (;;) {
-      arr.push(parseValue());
+      const value = parseValue();
+      // Comments still pending precede a non-object element (objects
+      // consume leading comments at their opening brace), so they
+      // attach to no object.
+      if (pending.length) orphanPending();
+      arr.push(value);
       skipTrivia();
       if (s[i] === ",") {
         i++; skipTrivia();
-        if (s[i] === "]") { i++; return arr; } // trailing comma
+        if (s[i] === "]") { orphanPending(); i++; return arr; } // trailing comma
         continue;
       }
-      if (s[i] === "]") { i++; return arr; }
+      if (s[i] === "]") { orphanPending(); i++; return arr; }
       throw err("expected ',' or ']' in array");
     }
   }
 
   const value = parseValue();
+  if (pending.length) orphanPending();
   skipTrivia();
+  if (pending.length) orphanPending();
   if (i < s.length) throw err("trailing characters after value");
-  return value;
+  return { value, annotations };
 }

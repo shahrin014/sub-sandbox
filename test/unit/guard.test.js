@@ -347,6 +347,14 @@ test("sourced files are verified when literal and fail closed otherwise", async 
   assert.ok(dynamic.reasons.some((r) => r.code === "opaque_source"));
 });
 
+test("exec forms without guarded mentions pass through unguarded", () => {
+  const g = [compilePatternGuard("mycommand * --parameter=value1")];
+  assert.equal(evaluateCommandString("ssh host echo hello", g, {}).status, "unguarded");
+  assert.equal(evaluateCommandString("python3 -c \"print('hello')\"", g, {}).status, "unguarded");
+  assert.equal(evaluateCommandString("node -e \"console.log(1)\"", g, {}).status, "unguarded");
+  assert.equal(evaluateCommandString("source ./plain.sh", g, {}).status, "unguarded");
+});
+
 test("formatWhy renders unguarded text and JSON", () => {
   const v = evaluateCommandString("ls", [], {});
   const text = formatWhy("ls", v);

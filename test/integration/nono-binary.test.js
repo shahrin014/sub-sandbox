@@ -67,6 +67,48 @@ for (const scenario of SCENARIOS) {
   });
 }
 
+// HTTP method policies: the exported endpoint_policy profile must
+// validate under real nono, and `nono why --host` (which evaluates as
+// GET) must agree with the compiled policy for GET requests. Non-GET
+// method decisions cannot be queried through `nono why --host`, which
+// is why sub-sandbox has its own why-http check; the proxy evaluation
+// order those decisions rely on is pinned in the unit tests.
+test("nono validates exported HTTP endpoint_policy and GET why agrees", opts, async () => {
+  const home = mkdtempSync(join(tmpdir(), "sub-sandbox-nono-http-"));
+  const profilesDir = join(home, ".config", "nono", "profiles");
+  mkdirSync(profilesDir, { recursive: true });
+  const profilePath = join(profilesDir, "http-policy.json");
+  const env = { ...process.env, XDG_CONFIG_HOME: join(home, ".config"), HOME: home };
+  const { writeFileSync } = await import("node:fs");
+  const { exportNonoProfile: exportProfile } = await import("../../src/nono.js");
+  const { profile, errors } = exportProfile({
+    guards: [],
+    profileName: "http-policy",
+    httpPolicies: [{
+      resource: "https://api.example.com/v1/**",
+      domain: "api.example.com",
+      path: "/v1/**",
+      methods: { GET: "allow", POST: "deny" },
+      source: "opencode.jsonc",
+    }],
+  });
+  assert.deepEqual(errors, []);
+  writeFileSync(profilePath, JSON.stringify(profile, null, 2));
+
+  const validate = await run(NONO_BIN, ["profile", "validate", profilePath], env);
+  assert.equal(validate.code, 0, `nono profile validate failed:\n${validate.stdout}\n${validate.stderr}`);
+
+  const getWhy = async (url) => {
+    const why = await run(NONO_BIN, [
+      "--silent", "why", "--json", "--profile", "http-policy", "--host", url,
+    ], env);
+    return JSON.parse(why.stdout.slice(why.stdout.indexOf("{")));
+  };
+  assert.equal((await getWhy("https://api.example.com/v1/items")).status, "allowed");
+  assert.equal((await getWhy("https://api.example.com/other")).status, "denied");
+  assert.equal((await getWhy("https://other.example.com/v1/items")).status, "denied");
+});
+
 // Compound permutations: export once per scenario, validate, then ask
 // `nono why` about every subcommand of every compound line. Overall
 // nono verdict for a line = deny if any subcommand denies.

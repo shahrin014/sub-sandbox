@@ -626,7 +626,7 @@ function evaluateExecForm(cls, argv, env, rawHint, depth) {
     }
     return null;
   }
-  return null;
+  // Every classifyExec kind returns above; anything else is unguarded.
 }
 
 // Evaluate a whole shell command string against the guards.

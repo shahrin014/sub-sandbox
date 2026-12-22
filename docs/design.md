@@ -4,7 +4,7 @@ sub-sandbox turns OpenCode shell permission globs into strict CLI guards. It enf
 
 ## Scope and terms
 
-sub-sandbox guards CLI commands only. It works from OpenCode shell permissions and plugin option guards without a nono profile. Filesystem and network limits are outside sub-sandbox: they follow OpenCode and host policy when no nono profile is configured. When you supply a nono profile, its filesystem, network, workdir, and command sandbox sections pass through export unchanged for nono to enforce under `nono run`.
+sub-sandbox guards CLI commands and compiles HTTP method policies from annotated `webfetch` permissions. It works from OpenCode shell permissions and plugin option guards without a nono profile. Filesystem limits and general network limits are outside sub-sandbox: they follow OpenCode and host policy when no nono profile is configured. When you supply a nono profile, its filesystem, workdir, command sandbox, and unrelated network sections pass through export for nono to enforce under `nono run`; generated HTTP endpoint policies merge into `network.allow_domain` where a domain matches.
 
 A guard is a compiled allow or deny rule for one command. A guard declares ordered argument segments, required flags, denied tokens, denied flags, and optional executable pinning. A guarded command is any command with at least one compiled guard. The unmatched mode decides what happens to commands with no guard. The default is `allow`, which leaves unguarded commands to OpenCode permissions. `deny` turns the guard set into a full allowlist.
 
@@ -27,17 +27,19 @@ Legend:
 flowchart LR
   subgraph Inputs["Configuration sources"]
     PERM["opencode.json and opencode.jsonc shell permissions"]
+    HTTPM["webfetch method annotations in opencode configs"]
     OPTS["plugin options.guards"]
     PROFILE["profile command_policies session rules"]
     EXT["profile x-sub-sandbox block"]
   end
 
   PERM --> LOAD["loadGuardConfig()"]
+  HTTPM --> LOAD
   OPTS --> LOAD
   PROFILE --> LOAD
   EXT --> LOAD
 
-  LOAD --> STATE["Compiled guards, unmatched mode, warnings, errors"]
+  LOAD --> STATE["Compiled guards, HTTP method policies, unmatched mode, warnings, errors"]
 
   STATE --> RUNTIME["createRuntime(): immutable runtime context"]
   STATE --> EVAL["evaluateCommandString() adapter"]
@@ -46,7 +48,7 @@ flowchart LR
 
   RUNTIME --> HOOKS["registerShellHooks() host-neutral handlers"]
   RUNTIME --> SHIMS["materializeShims() and runtime.injectShims()"]
-  RUNTIME --> TOOLS["sub_sandbox_why tool"]
+  RUNTIME --> TOOLS["sub_sandbox_why and sub_sandbox_why_http tools"]
   RUNTIME --> REPORT["runtime.deny() via verdict helpers"]
 
   HOOKS --> V2P["V2 permission.evaluate"]
@@ -69,14 +71,14 @@ flowchart LR
   V2S --> REPORT
   V1T --> REPORT
 
-  EXPORT --> NONO["nono profile command_policies"]
+  EXPORT --> NONO["nono profile command_policies and network endpoint_policy"]
 
   classDef input fill:#fef9c3,stroke:#a16207,stroke-width:1.5px,color:#422006
   classDef process fill:#dbeafe,stroke:#1d4ed8,stroke-width:1.5px,color:#172554
   classDef alias fill:#f3e8ff,stroke:#6b21a8,stroke-width:1.5px,color:#2e1065
   classDef nono fill:#cffafe,stroke:#0e7490,stroke-width:1.5px,color:#083344
 
-  class PERM,OPTS,PROFILE,EXT input
+  class PERM,HTTPM,OPTS,PROFILE,EXT input
   class LOAD,STATE,RUNTIME,HOOKS,EVAL,ARGVADAPTER,V2P,V2T,V2S,V1T,V1E,CLI,TOOLS,CORE,REPORT process
   class SHIMS,PATH,ARGV alias
   class EXPORT,NONO nono
@@ -84,7 +86,7 @@ flowchart LR
   style Inputs fill:#fffbeb,stroke:#a16207,color:#422006
 ```
 
-The plugin loads configuration once at startup through `createRuntime(options, cwd, env)` in `src/runtime.js`. The runtime is an immutable context with compiled guards, unmatched mode, working directory, misconfiguration state, errors and warnings, reporter, and shim instance. Its public surface is `evaluateCommand()`, `evaluateArgv()`, `deny()`, `injectShims()`, and `dispose()`. Host hooks and read-only tools evaluate against that same context, and the alias runner reads a serialized copy of the guards and unmatched mode from its temporary config file.
+The plugin loads configuration once at startup through `createRuntime(options, cwd, env)` in `src/runtime.js`. The runtime is an immutable context with compiled guards, unmatched mode, working directory, misconfiguration state, errors and warnings, reporter, and shim instance. Its public surface is `evaluateCommand()`, `evaluateArgv()`, `evaluateHttp()`, `deny()`, `injectShims()`, and `dispose()`. The runtime state also carries the compiled HTTP method policies used by `evaluateHttp()` and by export. Host hooks and read-only tools evaluate against that same context, and the alias runner reads a serialized copy of the guards and unmatched mode from its temporary config file.
 
 The policy model has one compiler, one verdict engine in `evaluateGuardTokens()`, and two input adapters. `evaluateCommandString()` parses shell syntax and detects nested or compound commands. `evaluateArgv()` validates the exact runtime command and arguments. Both delegate guard matching, executable checks, and deny/allow decisions to the shared engine.
 
@@ -94,9 +96,9 @@ The policy model has one compiler, one verdict engine in `evaluateGuardTokens()`
 
 1. Profile files listed in `options.profile`. `profileToGuards()` reads session `invocation_policy` rules into allow and deny guards through `guardFromPolicyRule()`. `extensionToGuards()` reads the `x-sub-sandbox` block. The extension key is stripped again on export.
 2. Plugin option entries in `options.guards`. Entries are guard pattern strings or explicit guard objects.
-3. OpenCode shell permission rules found in global and ancestor `opencode.json` and `opencode.jsonc` files. Last matching rule wins for identical resources, and each effective allow or deny resource becomes a guard. `fromPermissions: false` disables this source.
+3. OpenCode shell permission rules found in global and ancestor `opencode.json` and `opencode.jsonc` files. Last matching rule wins for identical resources, and each effective allow or deny resource becomes a guard. `fromPermissions: false` disables this source. The same files carry HTTP policies: `extractHttpPolicies()` in `src/config.js` reads method annotations from `parseJsoncWithAnnotations()` results and compiles each annotated `webfetch` allow rule into a domain-and-path method policy.
 
-A broken profile, invalid explicit guard, or invalid unmatched mode adds to `errors`. `createRuntime()` marks the state `broken`; `runtime.evaluateCommand()` and `runtime.evaluateArgv()` deny every command with code `misconfigured`, and hook callbacks route the denial through `runtime.deny()`. Invalid permissions produce warnings and are skipped instead of breaking the whole state.
+A broken profile, invalid explicit guard, or invalid unmatched mode adds to `errors`. `createRuntime()` marks the state `broken`; `runtime.evaluateCommand()` and `runtime.evaluateArgv()` deny every command with code `misconfigured`, and hook callbacks route the denial through `runtime.deny()`. Invalid permissions produce warnings and are skipped instead of breaking the whole state. Method annotation problems are errors instead: an orphaned, duplicate, misplaced, malformed, or mis-scoped annotation, an unsupported URL form, or conflicting decisions for one method on one domain and path marks the state broken so a restriction is never dropped silently.
 
 ## Guard evaluation pipeline
 
@@ -174,7 +176,7 @@ Path variants are normalized before the command base is matched. `/usr/bin/mycom
 
 ### OpenCode 2.x
 
-`setupV2()` constructs the runtime and registers three enforcement layers and three read-only tools. Host-specific registration callbacks feed `registerShellHooks()` in `src/hooks.js`, which supplies the shared handlers. Each handler adapts the host event into `runtime.evaluateCommand()` and routes denials through `runtime.deny()`.
+`setupV2()` constructs the runtime and registers three enforcement layers and four read-only tools. Host-specific registration callbacks feed `registerShellHooks()` in `src/hooks.js`, which supplies the shared handlers. Each handler adapts the host event into `runtime.evaluateCommand()` and routes denials through `runtime.deny()`.
 
 The permission layer runs first. `permission.evaluate` denies violating shell resources. A guard denial cannot be approved past in the OpenCode prompt because the hook changes the effect to `deny`.
 
@@ -394,7 +396,7 @@ V2 subscribes to session execution events and `session.deleted`; V1 handles `ses
 
 ## Export to nono
 
-`exportNonoProfile()` in `src/nono.js` writes compiled guards into a nono profile. Each command gets one entry under `command_policies.commands.<name>`. The session `invocation_policy` gets `default: "deny"` when the command has any allow guard, and nono matchers for the guards. Profile sections such as `extends`, `meta`, `filesystem`, `network`, and per-command `sandbox` pass through unchanged. The `x-sub-sandbox` key is removed so the output validates as a nono profile.
+`exportNonoProfile()` in `src/nono.js` writes compiled guards into a nono profile. Each command gets one entry under `command_policies.commands.<name>`. The session `invocation_policy` gets `default: "deny"` when the command has any allow guard, and nono matchers for the guards. Profile sections such as `extends`, `meta`, `filesystem`, `network`, and per-command `sandbox` pass through unchanged. The `x-sub-sandbox` key is removed so the output validates as a nono profile. Compiled HTTP method policies merge into `network.allow_domain` through `applyHttpPoliciesToProfile()` in `src/http.js`: one `endpoint_policy` entry per domain, a plain base entry for the same domain replaced by the restricted entry, an `endpoints` base entry converted to allow rules, and an `endpoint_policy` base entry unioned with its default tightened to deny. A base entry with both forms, duplicate entries for one domain, or a malformed base rule produces export errors, and the CLI export exits `2` without writing a profile.
 
 ```mermaid
 flowchart LR
@@ -426,6 +428,35 @@ nono argv matchers are single literal sequences: `exact`, `prefix`, or `contains
 
 The import direction reads `session` allow rules into guards and deny rules into deny sequences. `guardFromPolicyRule()` converts each rule, including the fallback guard for a rule with no argv matcher. Non-session caller edges produce warnings because the plugin enforces only the session edge. A profile with `default: "allow"` converts only its deny rules, warns that its allow rules are redundant, and keeps the deny fallback that blocks all arguments when a deny rule has no matcher. At runtime nono executes unlisted commands unmediated under the session sandbox. The plugin follows that runtime behavior with `unmatched: "allow"`. `nono why` answers `command_not_policy_controlled` for unlisted commands because it reports the mediated-edge query, so that query answer differs from runtime behavior.
 
+## HTTP method permissions
+
+A `webfetch` permission object can carry one block-comment annotation of the form `/* method: { GET: "allow", POST: "deny" } */`, inside the object or immediately before it in a `permissions` array. Ordinary OpenCode handling ignores comments; sub-sandbox treats this exact form as policy input and validates it. The annotation scope is that one object: the object requires `"action": "webfetch"` and `"effect": "allow"`, and its resource requires an `http(s)` URL. Method names normalize to uppercase, values are `allow` or `deny`, and methods absent from the map default to deny. Prose comments, line comments, and a `method:` prefix without a following map stay ordinary comments.
+
+`parseJsoncWithAnnotations()` in `src/jsonc.js` records each block comment with its target object: comments before an object are leading annotations for it, comments inside an object are inside annotations for it, and comments with no following object are orphans. `extractHttpPolicies()` in `src/config.js` accepts annotations only on objects inside a top-level or per-agent `permissions` array, compiles each resource with `compileHttpResource()` in `src/http.js`, and merges policies with `mergeHttpPolicies()`: policies for one domain and path union their method maps across objects and files, and one method with opposite decisions on one domain and path is a configuration error. Overlapping paths stay separate policies; deny precedence in `evaluateHttp()` and in nono's evaluation order resolves overlaps. Host and path forms that endpoint rules cannot express safely — ports, userinfo, queries, fragments, partial-segment globs, non-trailing `**`, partial-label or multi-wildcard hosts, and host wildcards broader than a two-label suffix — are configuration errors rather than widened patterns.
+
+```mermaid
+flowchart LR
+  ANN["method annotation block comment"] --> PARSE["parseJsoncWithAnnotations()"]
+  PARSE --> EXTRACT["extractHttpPolicies()"]
+  EXTRACT --> MERGE["mergeHttpPolicies(): domain + path union"]
+  MERGE --> EVAL["evaluateHttp(): why-http"]
+  MERGE --> APPLY["applyHttpPoliciesToProfile()"]
+  APPLY --> PROFILE["network.allow_domain endpoint_policy"]
+  PROFILE --> PROXY["nono network proxy under nono run"]
+
+  classDef input fill:#fef9c3,stroke:#a16207,stroke-width:1.5px,color:#422006
+  classDef process fill:#dbeafe,stroke:#1d4ed8,stroke-width:1.5px,color:#172554
+  classDef nono fill:#cffafe,stroke:#0e7490,stroke-width:1.5px,color:#083344
+
+  class ANN input
+  class PARSE,EXTRACT,MERGE,EVAL,APPLY process
+  class PROFILE,PROXY nono
+```
+
+The compiled form matches nono's profile schema: a domain entry whose `endpoint_policy` carries explicit `deny` rules, explicit `allow` rules, and `default: { "decision": "deny" }`. An entry carries either `endpoints` or `endpoint_policy`, never both; the merge converts a base `endpoints` entry into allow rules when a generated policy targets the same domain. Evaluation mirrors nono's deny → allow → default order. A host with no annotated policy is unguarded in `why-http` output, a covered host with no matching path denies by the domain default, and a covered path denies unlisted methods by the policy default.
+
+The trust boundary differs from CLI guards. Inside OpenCode alone, the annotation changes no `webfetch` tool decision: OpenCode permissions still govern the tool, and the built-in fetch issues GET requests. Enforcement against `curl`, `wget`, scripts, and absolute executable paths is nono's network proxy under `nono run` with network filtering enabled, where direct egress and proxy-bypass attempts remain inside the proxy. The PATH alias cannot see network traffic, so shell-script guarding plays no part in HTTP enforcement. `sub_sandbox_why_http` and `sub-sandbox why-http` explain method decisions in either environment; `nono why --host` evaluates as GET only, so non-GET explanations stay with `why-http`. The gated nono binary suite validates an exported `endpoint_policy` profile with real nono and compares GET `why --host` verdicts.
+
 ## Trust boundaries
 
 ```mermaid
@@ -440,6 +471,7 @@ flowchart TB
     FSPOLICY["Filesystem and network policy"]
     CMDSANDBOX["Command sandbox and can_use checks"]
     EXPORTED["Exported invocation policy as defense in depth"]
+    HTTPPROXY["HTTP endpoint_policy enforced by the network proxy for every client"]
   end
 
   subgraph Outside["Outside both layers"]
@@ -454,7 +486,7 @@ flowchart TB
   classDef outside fill:#ffffff,stroke:#475569,stroke-width:1.5px,stroke-dasharray:5 5,color:#0f172a
 
   class SHELLTOOL,BANG,SCRIPTALIAS process
-  class FSPOLICY,CMDSANDBOX,EXPORTED nono
+  class FSPOLICY,CMDSANDBOX,EXPORTED,HTTPPROXY nono
   class DISABLED,BYPASS,HOSTEXEC,SUBPROC outside
 
   style PluginCoverage fill:#eff6ff,stroke:#1d4ed8,color:#172554
@@ -462,4 +494,4 @@ flowchart TB
   style Outside fill:#f8fafc,stroke:#475569,stroke-dasharray:5 5,color:#0f172a
 ```
 
-A guarded command's own subprocesses need nono command policy or `denyTokens` and `denyFlags` when a flag hands work to another program. Removing or disabling the plugin removes the guard. Treat plugin and configuration changes as policy changes.
+A guarded command's own subprocesses need nono command policy or `denyTokens` and `denyFlags` when a flag hands work to another program. Removing or disabling the plugin removes the guard. Treat plugin and configuration changes as policy changes. HTTP method policies follow the proxy boundary: inside OpenCode alone they explain and export, and under `nono run` with network filtering enabled the proxy enforces them for every client.

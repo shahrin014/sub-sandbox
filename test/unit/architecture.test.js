@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerShellHooks } from "../../src/hooks.js";
 import { createRuntime, runtimeState } from "../../src/runtime.js";
-import { applyVerdict } from "../../src/verdict.js";
+import { applyVerdict, recordVerdict } from "../../src/verdict.js";
 
 function tempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -29,7 +29,7 @@ test("runtime is immutable, exposes only the runtime API, and keeps argv/string 
   try {
     assert.deepEqual(
       Object.keys(runtime).sort(),
-      ["deny", "dispose", "evaluateArgv", "evaluateCommand", "injectShims"].sort(),
+      ["deny", "dispose", "evaluateArgv", "evaluateCommand", "evaluateHttp", "injectShims"].sort(),
     );
     assert.equal(Object.isFrozen(runtime), true);
     assert.throws(() => { runtime.evaluateCommand = () => {}; }, TypeError);
@@ -192,6 +192,9 @@ test("misconfiguration fails closed for string evaluation, argv evaluation, and 
     assert.equal(argv.status, "denied");
     assert.ok(argv.reasons.some((r) => r.code === "misconfigured"));
     assert.deepEqual(argv.argv, ["ls", "-la"]);
+    const http = runtime.evaluateHttp("GET", "https://api.example.com/v1/items");
+    assert.equal(http.status, "denied");
+    assert.ok(http.reasons.some((r) => r.code === "misconfigured"));
 
     let shell;
     await registerShellHooks({
@@ -205,6 +208,41 @@ test("misconfiguration fails closed for string evaluation, argv evaluation, and 
   } finally {
     console.error = originalError;
     if (runtime) await runtime.dispose();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("recordVerdict swallows reporter failures and returns null", () => {
+  const verdict = { status: "denied", reasons: [{ code: "denied_by_guard", message: "no" }], subcommands: [] };
+  const result = recordVerdict(verdict, {
+    reporter: { recordDenial: () => { throw new Error("report store exploded"); } },
+    sessionID: "ses_throws",
+    layer: "tool.execute.before",
+    command: "mycommand --parameter=evil",
+  });
+  assert.equal(result, null);
+  assert.equal(recordVerdict({ status: "allowed", reasons: [], subcommands: [] }, {}), null);
+});
+
+test("hook registration failures log and still return the handlers", async () => {
+  const cwd = tempDir("sub-sandbox-arch-regfail-");
+  const runtime = createRuntime(options(), cwd);
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    let shell;
+    const handlers = await registerShellHooks({
+      runtime,
+      beforePermission: () => { throw new Error("permission registry down"); },
+      beforeShell: (handler) => { shell = handler; },
+    });
+    assert.equal(typeof shell, "function");
+    assert.equal(typeof handlers.tool, "function");
+    assert.ok(logged.some((line) => line.includes("could not register permission hook")));
+  } finally {
+    console.error = originalError;
+    await runtime.dispose();
     rmSync(cwd, { recursive: true, force: true });
   }
 });

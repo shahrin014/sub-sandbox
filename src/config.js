@@ -5,7 +5,8 @@
 //     command_policies invocation policies and the x-sub-sandbox extension.
 //  2. options.guards   - glob strings or explicit guard objects.
 //  3. opencode config  - shell allow rules from opencode.json(c) files,
-//     tightened into guards (disable with options.fromPermissions: false).
+//     tightened into guards, plus HTTP method policies from annotated
+//     webfetch rules (disable with options.fromPermissions: false).
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, parse as parsePath, resolve } from "node:path";
@@ -15,7 +16,13 @@ import {
   GuardCompileError,
   tokenizePattern,
 } from "./guard.js";
-import { parseJsonc } from "./jsonc.js";
+import {
+  compileHttpResource,
+  isMethodAnnotation,
+  mergeHttpPolicies,
+  parseMethodAnnotation,
+} from "./http.js";
+import { parseJsonc, parseJsoncWithAnnotations } from "./jsonc.js";
 import { extensionToGuards, profileToGuards } from "./nono.js";
 import { activeOpenCodeConfigDir } from "./paths.js";
 
@@ -90,15 +97,103 @@ function effectiveShellRules(configsInOrder) {
   };
 }
 
-function loadFromPermissions(cwd, env, warnings) {
+// Permission objects that may carry a method annotation: the objects in
+// the top-level permissions array and in per-agent permissions arrays.
+function annotatedPermissionObjects(config) {
+  const objects = new Set();
+  const collect = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const r of arr) {
+      if (r && typeof r === "object") objects.add(r);
+    }
+  };
+  collect(config?.permissions);
+  const agents = config?.agents;
+  if (agents && typeof agents === "object") {
+    for (const agent of Object.values(agents)) collect(agent?.permissions);
+  }
+  return objects;
+}
+
+// Extract HTTP method policies from method annotations in parsed
+// opencode configs. An annotation attaches to the permission object it
+// sits inside or immediately before. Orphaned, duplicate, mis-scoped,
+// or malformed annotations are configuration errors so a restriction
+// is never dropped silently.
+function extractHttpPolicies(parsedConfigs, errors) {
+  const policies = [];
+  for (const { config, annotations, file } of parsedConfigs) {
+    const permissionObjects = annotatedPermissionObjects(config);
+    const byTarget = new Map();
+    for (const ann of annotations) {
+      if (!isMethodAnnotation(ann.content)) continue;
+      const at = `${file} (offset ${ann.offset})`;
+      if (!ann.target) {
+        errors.push(`${at}: method annotation is not attached to a permission object; place it inside or immediately before a webfetch permission object in the permissions array`);
+        continue;
+      }
+      if (!permissionObjects.has(ann.target)) {
+        errors.push(`${at}: method annotation is attached to an object outside the permissions array; place it inside or immediately before a webfetch permission object`);
+        continue;
+      }
+      const list = byTarget.get(ann.target) ?? [];
+      list.push(ann);
+      byTarget.set(ann.target, list);
+    }
+    for (const [obj, list] of byTarget) {
+      const label = `${file}: method annotation for resource ${JSON.stringify(obj.resource ?? null)}`;
+      if (list.length > 1) {
+        errors.push(`${label}: duplicate method annotations; keep exactly one annotation per permission object`);
+        continue;
+      }
+      let methods;
+      try {
+        methods = parseMethodAnnotation(list[0].content, label);
+      } catch (e) {
+        errors.push(e.message);
+        continue;
+      }
+      if (obj.action !== "webfetch") {
+        errors.push(`${label}: method annotations require a "webfetch" action, got ${JSON.stringify(obj.action ?? null)}`);
+        continue;
+      }
+      if (obj.effect !== "allow") {
+        errors.push(`${label}: method annotations require effect "allow", got ${JSON.stringify(obj.effect ?? null)}; a deny or ask rule grants no network access to restrict`);
+        continue;
+      }
+      let compiled;
+      try {
+        compiled = compileHttpResource(obj.resource, label);
+      } catch (e) {
+        errors.push(e.message);
+        continue;
+      }
+      policies.push({
+        resource: obj.resource,
+        domain: compiled.domain,
+        path: compiled.path,
+        methods,
+        source: file,
+      });
+    }
+  }
+  return mergeHttpPolicies(policies, errors);
+}
+
+function loadFromPermissions(cwd, env, warnings, errors) {
   const guards = [];
   const files = opencodeConfigCandidates(cwd, env);
-  if (!files.length) return guards;
+  if (!files.length) return { guards, httpPolicies: [] };
   const configs = [];
+  const parsedConfigs = [];
   for (const f of files) {
-    try { configs.push(readJsoncFile(f)); }
-    catch (e) { warnings.push(`could not parse opencode config ${f}: ${e.message}`); }
+    try {
+      const parsed = parseJsoncWithAnnotations(readFileSync(f, "utf8"), f);
+      configs.push(parsed.value);
+      parsedConfigs.push({ config: parsed.value, annotations: parsed.annotations, file: f });
+    } catch (e) { warnings.push(`could not parse opencode config ${f}: ${e.message}`); }
   }
+  const httpPolicies = extractHttpPolicies(parsedConfigs, errors);
   const { allow, deny } = effectiveShellRules(configs);
   const compileAll = (resources, effect) => {
     for (const resource of resources) {
@@ -117,14 +212,13 @@ function loadFromPermissions(cwd, env, warnings) {
       try {
         guards.push(compilePatternGuard(resource, `opencode permission: ${resource}`, effect));
       } catch (e) {
-        if (e instanceof GuardCompileError) warnings.push(`permission ${effect} "${resource}" skipped: ${e.message}`);
-        else throw e;
+        warnings.push(`permission ${effect} "${resource}" skipped: ${e.message}`);
       }
     }
   };
   compileAll(allow, "allow");
   compileAll(deny, "deny");
-  return guards;
+  return { guards, httpPolicies };
 }
 
 function dedupeGuards(guards) {
@@ -141,7 +235,7 @@ function dedupeGuards(guards) {
 
 // Load the full guard configuration.
 // opts: {options, cwd, env}
-// Returns {guards, unmatched, sources, warnings, errors, profiles}
+// Returns {guards, httpPolicies, unmatched, sources, warnings, errors, profiles}
 // errors non-empty means explicit configuration is broken (fail closed).
 export function loadGuardConfig({ options = {}, cwd = process.cwd(), env = process.env } = {}) {
   const guards = [];
@@ -185,10 +279,12 @@ export function loadGuardConfig({ options = {}, cwd = process.cwd(), env = proce
     }
   }
 
+  let httpPolicies = [];
   if (options.fromPermissions !== false) {
-    const permGuards = loadFromPermissions(cwd, env, warnings);
-    if (permGuards.length) sources.push({ kind: "opencode permissions", detail: `${permGuards.length} allow rule(s) tightened` });
-    guards.push(...permGuards);
+    const fromPerm = loadFromPermissions(cwd, env, warnings, errors);
+    if (fromPerm.guards.length) sources.push({ kind: "opencode permissions", detail: `${fromPerm.guards.length} allow rule(s) tightened` });
+    guards.push(...fromPerm.guards);
+    httpPolicies = fromPerm.httpPolicies;
   }
 
   if (typeof options.unmatched === "string") unmatched = options.unmatched;
@@ -198,5 +294,5 @@ export function loadGuardConfig({ options = {}, cwd = process.cwd(), env = proce
     unmatched = "allow";
   }
 
-  return { guards: dedupeGuards(guards), unmatched, sources, warnings, errors, profiles };
+  return { guards: dedupeGuards(guards), httpPolicies, unmatched, sources, warnings, errors, profiles };
 }

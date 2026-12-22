@@ -18,6 +18,7 @@ import {
   GuardCompileError,
   matcherToSegments,
 } from "./guard.js";
+import { applyHttpPoliciesToProfile } from "./http.js";
 import { basenameOf } from "./shell.js";
 
 function literalRuns(segments) {
@@ -120,9 +121,13 @@ function synthesizedDenies(guard, allGuardsForCommand) {
 
 // Export guards as a nono profile object. baseProfile (if given) is kept
 // verbatim except that the sub-sandbox extension key is stripped and
-// compiled command policies are merged in (deduplicated).
-export function exportNonoProfile({ guards, baseProfile = null, profileName = null }) {
+// compiled command policies are merged in (deduplicated). Compiled HTTP
+// method policies (src/http.js) are merged into network.allow_domain as
+// endpoint_policy entries; merge conflicts are returned in errors and
+// the affected domain is left untouched.
+export function exportNonoProfile({ guards, baseProfile = null, profileName = null, httpPolicies = [] }) {
   const notes = [];
+  const errors = [];
   const profile = baseProfile ? structuredClone(baseProfile) : {};
   delete profile["x-sub-sandbox"];
   profile.command_policies = profile.command_policies ?? {};
@@ -186,10 +191,16 @@ export function exportNonoProfile({ guards, baseProfile = null, profileName = nu
     cp.commands[base] = entry;
   }
 
+  if (httpPolicies?.length) {
+    const merged = applyHttpPoliciesToProfile(profile, httpPolicies);
+    notes.push(...merged.notes);
+    errors.push(...merged.errors);
+  }
+
   if (!profile.meta || typeof profile.meta !== "object") profile.meta = {};
   if (!profile.meta.name) profile.meta.name = profileName || "sub-sandbox";
   if (profileName && !baseProfile) profile.meta.name = profileName;
-  return { profile, notes };
+  return { profile, notes, errors };
 }
 
 function denyRuleToSequence(rule) {

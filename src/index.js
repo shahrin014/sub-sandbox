@@ -25,6 +25,7 @@
 
 import { describeGuard, formatWhy } from "./guard.js";
 import { registerShellHooks } from "./hooks.js";
+import { describeHttpPolicy, formatWhyHttp } from "./http.js";
 import { exportNonoProfile } from "./nono.js";
 import { attachRuntimeAbort, createRuntime, runtimeState } from "./runtime.js";
 
@@ -32,11 +33,12 @@ const PLUGIN_ID = "sub-sandbox";
 
 function resolveV1ToolModule() {
   try {
-    if (typeof import.meta.resolve === "function") return import.meta.resolve("@opencode-ai/plugin");
+    return import.meta.resolve("@opencode-ai/plugin");
   } catch {
-    return null;
+    // No import.meta.resolve (or it rejected the specifier): fall back
+    // to the bare specifier and let the dynamic import try.
+    return "@opencode-ai/plugin";
   }
-  return "@opencode-ai/plugin";
 }
 
 async function importWithTimeout(specifier, timeoutMs) {
@@ -81,15 +83,22 @@ function whyContent(runtime, command, json) {
   return formatWhy(String(command), runtime.evaluateCommand(String(command)), { json: json === true });
 }
 
+function whyHttpContent(runtime, input) {
+  const verdict = runtime.evaluateHttp(input?.method, input?.url);
+  return formatWhyHttp(verdict, { json: input?.json === true });
+}
+
 function exportContent(state, input) {
-  const { profile, notes } = exportNonoProfile({
+  const { profile, notes, errors } = exportNonoProfile({
     guards: state.guards,
     baseProfile: state.profiles[0] ?? null,
     profileName: typeof input.name === "string" ? input.name : null,
+    httpPolicies: state.httpPolicies ?? [],
   });
-  return input.withNotes === true
-    ? JSON.stringify({ profile, notes }, null, 2)
-    : JSON.stringify(profile, null, 2);
+  if (input.withNotes === true) {
+    return JSON.stringify({ profile, notes, ...(errors?.length ? { errors } : {}) }, null, 2);
+  }
+  return JSON.stringify(profile, null, 2);
 }
 
 function guardsContent(state) {
@@ -101,6 +110,7 @@ function guardsContent(state) {
     sources: state.sources,
     shims: state.shims ? { dir: state.shims.dir, commands: state.shims.commandNames } : null,
     guards: state.guards.map((g) => describeGuard(g)),
+    httpPolicies: (state.httpPolicies ?? []).map((p) => describeHttpPolicy(p)),
   }, null, 2);
 }
 
@@ -110,6 +120,8 @@ const EXPORT_DESCRIPTION =
   "Export the compiled CLI guards as a nono profile JSON (command_policies with default deny). Read-only; does not write files.";
 const GUARDS_DESCRIPTION =
   "List the CLI guards compiled by sub-sandbox, their sources, and configuration warnings.";
+const WHY_HTTP_DESCRIPTION =
+  "Check whether an HTTP method + URL would pass the annotated webfetch method policies compiled by sub-sandbox, without making a request. Unlisted methods default to deny. Read-only.";
 
 async function setupV2(ctx) {
   const cwd = ctx.location?.directory || process.cwd();
@@ -138,6 +150,21 @@ async function setupV2(ctx) {
           additionalProperties: false,
         },
         execute: async (input) => ({ content: whyContent(runtime, input.command, input.json) }),
+      });
+      editor.add({
+        name: "sub_sandbox_why_http",
+        description: WHY_HTTP_DESCRIPTION,
+        input: {
+          type: "object",
+          properties: {
+            method: { type: "string", description: "HTTP method to check, such as GET or POST" },
+            url: { type: "string", description: "URL to check, such as https://api.example.com/v1/items" },
+            json: { type: "boolean", description: "Return machine-readable JSON" },
+          },
+          required: ["method", "url"],
+          additionalProperties: false,
+        },
+        execute: async (input) => ({ content: whyHttpContent(runtime, input ?? {}) }),
       });
       editor.add({
         name: "sub_sandbox_export_nono",
@@ -239,6 +266,15 @@ async function serverV1(input, options) {
               json: tool.schema.boolean().optional().describe("Return machine-readable JSON"),
             },
             execute: async (args) => whyContent(runtime, args.command, args.json),
+          }),
+          sub_sandbox_why_http: tool({
+            description: WHY_HTTP_DESCRIPTION,
+            args: {
+              method: tool.schema.string().describe("HTTP method to check, such as GET or POST"),
+              url: tool.schema.string().describe("URL to check"),
+              json: tool.schema.boolean().optional().describe("Return machine-readable JSON"),
+            },
+            execute: async (args) => whyHttpContent(runtime, args ?? {}),
           }),
           sub_sandbox_export_nono: tool({
             description: EXPORT_DESCRIPTION,

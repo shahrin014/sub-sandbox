@@ -121,9 +121,49 @@ test("resolveRuntimePath: Node, plain Bun, and compiled Bun executables", () => 
       ),
       "node",
     );
+    const bunNotExecutable = join(root, "bun");
+    writeFileSync(bunNotExecutable, "not a binary\n");
+    chmodSync(bunNotExecutable, 0o644);
+    assert.equal(
+      resolveRuntimePath(
+        { PATH: root },
+        { execPath: "", versions: { bun: "1.4.0" }, argv: ["bun", "script.js"], bun: { main: "/app/script.js" } },
+      ),
+      nodePath,
+      "a non-executable bun candidate is skipped in favor of node on PATH",
+    );
+    assert.equal(
+      resolveRuntimePath(
+        { PATH: "" },
+        { execPath: "", versions: { bun: "1.4.0" }, argv: ["bun", "script.js"], bun: { main: "/app/script.js" } },
+      ),
+      "bun",
+      "plain bun without an executable or PATH candidate falls back to the bun name",
+    );
+    assert.equal(
+      resolveRuntimePath(
+        { PATH: join(root, "does-not-exist") },
+        {
+          execPath: "/usr/local/bin/opencode",
+          versions: { bun: "1.4.0", node: "26.0.0" },
+          argv: ["/usr/local/bin/opencode", "/$bunfs/root/cli.js"],
+          bun: { main: "/$bunfs/root/cli.js", isStandaloneExecutable: true },
+        },
+      ),
+      "node",
+      "compiled bun with no candidate on PATH falls back to the node name after exhausting the search",
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("materializeShims with no guarded commands returns a null dir and a no-op cleanup", () => {
+  const shims = materializeShims({ guards: [] });
+  assert.equal(shims.dir, null);
+  assert.equal(shims.rootDir, null);
+  assert.deepEqual(shims.commandNames, []);
+  assert.doesNotThrow(() => shims.cleanup());
 });
 
 test("materializeShims creates one executable alias per guarded command and a shared config", () => {

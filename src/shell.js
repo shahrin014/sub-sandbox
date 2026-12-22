@@ -442,10 +442,6 @@ function unwrapOnce(tokens) {
       const eq = t.indexOf("=");
       const name = eq === -1 ? t : t.slice(0, eq);
       if (opts.valueFlags.has(name) && eq === -1) { i += 2; continue; }
-      if (opts.lastCharValue && t.length >= 2 && !t.startsWith("--")) {
-        const last = t[t.length - 1];
-        if (opts.lastCharValue.includes(last) && t.length === 2) { i += 2; continue; }
-      }
       if (opts.stopAtAssignment && ASSIGNMENT_RE.test(t)) break;
       i++;
     }
@@ -490,7 +486,7 @@ function unwrapOnce(tokens) {
       return { tokens: tokens.slice(i), via: "env", envAssigns };
     }
     case "sudo": {
-      skipFlags({ valueFlags: VALUE_FLAGS.sudo, lastCharValue: "ughpCT", stopAtAssignment: true });
+      skipFlags({ valueFlags: VALUE_FLAGS.sudo, stopAtAssignment: true });
       while (i < tokens.length && isAssignmentToken(tokens[i])) {
         const a = isAssignmentToken(tokens[i]);
         envAssigns.push({ name: a.name, token: tokens[i] });

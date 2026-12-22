@@ -6,13 +6,21 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadGuardConfig } from "../src/config.js";
 import { evaluateCommandString, formatWhy, describeGuard } from "../src/guard.js";
+import {
+  describeHttpPolicy,
+  evaluateHttp,
+  formatWhyHttp,
+  normalizeHttpMethod,
+  parseHttpRequestUrl,
+} from "../src/http.js";
 import { exportNonoProfile } from "../src/nono.js";
 import { defaultReportDir, formatReport, readSessionSummary } from "../src/report.js";
 
 function usage() {
   return `usage:
   sub-sandbox why [--profile=<path>] [--guard=<pattern>]... [--unmatched=allow|deny] [--json] (--command=<cmdline> | -- <argv...>)
-  sub-sandbox export [--profile=<path>] [--guard=<pattern>]... [--name=<profile-name>] [--out=<path>]
+  sub-sandbox why-http --method=<method> --url=<url> [--json] [--from-permissions=true|false]
+  sub-sandbox export [--profile=<path>] [--guard=<pattern>]... [--name=<profile-name>] [--out=<path>] [--from-permissions=true]
   sub-sandbox guards [--profile=<path>] [--guard=<pattern>]...
   sub-sandbox report [--session=<id>] [--latest] [--json] [--dir=<path>]`;
 }
@@ -64,7 +72,11 @@ async function main() {
   if (flags.profile) options.profile = flags.profile;
   if (guardFlags.length) options.guards = guardFlags;
   if (flags.unmatched) options.unmatched = flags.unmatched;
-  options.fromPermissions = flags["from-permissions"] === "true" ? true : false;
+  // why-http reads annotated webfetch permissions as its only policy
+  // source, so it loads opencode permissions unless explicitly disabled.
+  options.fromPermissions = flags["from-permissions"] === "false"
+    ? false
+    : flags["from-permissions"] === "true" || cmd === "why-http";
 
   const loaded = loadGuardConfig({ options, cwd: process.cwd() });
   if (loaded.errors.length) {
@@ -73,6 +85,24 @@ async function main() {
   }
   for (const w of loaded.warnings) console.error(`sub-sandbox: warning: ${w}`);
 
+  if (cmd === "why-http") {
+    const methodArg = typeof flags.method === "string" ? flags.method : positional[0];
+    const urlArg = typeof flags.url === "string" ? flags.url : (typeof flags.method === "string" ? positional[0] : positional[1]);
+    if (typeof methodArg !== "string" || !methodArg || typeof urlArg !== "string" || !urlArg) {
+      console.error(usage());
+      return 2;
+    }
+    try {
+      normalizeHttpMethod(methodArg);
+      parseHttpRequestUrl(urlArg);
+    } catch (e) {
+      console.error(`sub-sandbox: ${e.message}`);
+      return 2;
+    }
+    const verdict = evaluateHttp(loaded.httpPolicies, methodArg, urlArg);
+    console.log(formatWhyHttp(verdict, { json: flags.json === true }));
+    return verdict.status === "denied" ? 1 : 0;
+  }
   if (cmd === "why") {
     let commandLine;
     if (typeof flags.command === "string") commandLine = flags.command;
@@ -83,12 +113,17 @@ async function main() {
     return verdict.status === "denied" ? 1 : 0;
   }
   if (cmd === "export") {
-    const { profile, notes } = exportNonoProfile({
+    const { profile, notes, errors: exportErrors } = exportNonoProfile({
       guards: loaded.guards,
       baseProfile: loaded.profiles[0] ?? null,
       profileName: typeof flags.name === "string" ? flags.name : null,
+      httpPolicies: loaded.httpPolicies,
     });
     for (const n of notes) console.error(`sub-sandbox: export note: ${n}`);
+    if (exportErrors?.length) {
+      for (const e of exportErrors) console.error(`sub-sandbox: export error: ${e}`);
+      return 2;
+    }
     const text = JSON.stringify(profile, null, 2) + "\n";
     if (typeof flags.out === "string" && flags.out) writeFileSync(flags.out, text);
     else process.stdout.write(text);
@@ -100,6 +135,7 @@ async function main() {
       sources: loaded.sources,
       warnings: loaded.warnings,
       guards: loaded.guards.map((g) => describeGuard(g)),
+      httpPolicies: loaded.httpPolicies.map((p) => describeHttpPolicy(p)),
     }, null, 2));
     return 0;
   }

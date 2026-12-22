@@ -236,4 +236,6 @@ test("exec classification covers attached shell payloads, containers, ssh flags,
   assert.equal(emptyPy.kind, "interpreter");
   assert.equal(emptyPy.payloadTokens.length, 0);
   assert.equal(cls("ls -la"), null);
+  assert.equal(cls("ssh"), null, "ssh without a host has no payload to classify");
+  assert.equal(cls("python3 script.py"), null, "interpreter running a file has no inline payload");
 });

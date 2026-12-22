@@ -7,6 +7,7 @@
 
 import { loadGuardConfig } from "./config.js";
 import { evaluateArgv, evaluateCommandString } from "./guard.js";
+import { evaluateHttp } from "./http.js";
 import { createReporter } from "./report.js";
 import { materializeShims, prependShimToPath } from "./shims.js";
 import { applyVerdict, recordVerdict, verdictMessage } from "./verdict.js";
@@ -34,6 +35,18 @@ function misconfiguredVerdict(state, argv = null) {
   };
 }
 
+function misconfiguredHttpVerdict(state, method, url) {
+  return {
+    status: "denied",
+    method: String(method ?? ""),
+    url: String(url ?? ""),
+    domain: null,
+    path: null,
+    reasons: [{ code: "misconfigured", message: `sub-sandbox configuration is invalid: ${state.errors.join("; ")}` }],
+    policies: [],
+  };
+}
+
 export function createRuntime(options, cwd, env = process.env) {
   const state = buildState(options, cwd, env);
   const reporter = createReporter(options?.sessionReport, { env, cwd });
@@ -56,6 +69,11 @@ export function createRuntime(options, cwd, env = process.env) {
         cwd: state.cwd,
         env: state.env,
       });
+    },
+
+    evaluateHttp(method, url) {
+      if (state.broken) return misconfiguredHttpVerdict(state, method, url);
+      return evaluateHttp(state.httpPolicies ?? [], method, url);
     },
 
     evaluateArgv(command, args = []) {

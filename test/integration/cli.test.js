@@ -114,6 +114,89 @@ test("cli why with a profile file", () => {
   assert.equal(r.code, 1, r.out);
 });
 
+function httpProject() {
+  const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-cli-http-"));
+  writeFileSync(join(dir, "opencode.jsonc"), `{
+    "permissions": [
+      { "action": "webfetch", "resource": "*", "effect": "deny" },
+      {
+        "action": "webfetch",
+        "resource": "https://api.example.com/v1/**",
+        "effect": "allow"
+        /* method: { GET: "allow", POST: "deny" } */
+      }
+    ]
+  }`);
+  const home = mkdtempSync(join(tmpdir(), "sub-sandbox-cli-http-home-"));
+  return { dir, env: { HOME: home, XDG_CONFIG_HOME: join(home, ".config") } };
+}
+
+test("cli why-http checks method policies with why-style exit codes", () => {
+  const { dir, env } = httpProject();
+  const allowed = run(["why-http", "--method=GET", "--url=https://api.example.com/v1/items"], dir, env);
+  assert.equal(allowed.code, 0, allowed.out);
+  assert.match(allowed.out, /ALLOWED/);
+
+  const denied = run(["why-http", "--method=POST", "--url=https://api.example.com/v1/items"], dir, env);
+  assert.equal(denied.code, 1, denied.out);
+  assert.match(denied.out, /DENIED/);
+  assert.match(denied.out, /http_method_denied/);
+
+  const unlisted = run(["why-http", "--method", "DELETE", "--url", "https://api.example.com/v1/items", "--json"], dir, env);
+  assert.equal(unlisted.code, 1, unlisted.out);
+  assert.equal(JSON.parse(unlisted.out.slice(unlisted.out.indexOf("{"))).reasons[0].code, "http_method_not_allowed");
+
+  const unguarded = run(["why-http", "--method=GET", "--url=https://other.example.com/v1/items"], dir, env);
+  assert.equal(unguarded.code, 0, unguarded.out);
+  assert.match(unguarded.out, /ALLOWED \(unguarded\)/);
+
+  const missing = run(["why-http", "--method=GET"], dir, env);
+  assert.equal(missing.code, 2, missing.out);
+  assert.match(missing.out, /usage:/);
+
+  const badUrl = run(["why-http", "--method=GET", "--url=not a url"], dir, env);
+  assert.equal(badUrl.code, 2, badUrl.out);
+  const badMethod = run(["why-http", "--method=*", "--url=https://api.example.com/v1/items"], dir, env);
+  assert.equal(badMethod.code, 2, badMethod.out);
+});
+
+test("cli export with --from-permissions=true includes endpoint_policy entries", () => {
+  const { dir, env } = httpProject();
+  const exp = run(["export", "--from-permissions=true"], dir, env);
+  assert.equal(exp.code, 0, exp.out);
+  const profile = JSON.parse(exp.out.slice(exp.out.indexOf("{")));
+  assert.deepEqual(profile.network.allow_domain, [{
+    domain: "api.example.com",
+    endpoint_policy: {
+      deny: [{ method: "POST", path: "/v1/**" }],
+      allow: [{ method: "GET", path: "/v1/**" }],
+      default: { decision: "deny" },
+    },
+  }]);
+
+  const list = run(["guards", "--from-permissions=true"], dir, env);
+  assert.equal(list.code, 0, list.out);
+  assert.equal(JSON.parse(list.out).httpPolicies.length, 1);
+});
+
+test("cli export refuses a base profile with conflicting endpoint forms", () => {
+  const { dir, env } = httpProject();
+  const profilePath = join(dir, "base.json");
+  writeFileSync(profilePath, JSON.stringify({
+    meta: { name: "base" },
+    network: {
+      allow_domain: [{
+        domain: "api.example.com",
+        endpoints: [{ method: "GET", path: "/a" }],
+        endpoint_policy: { allow: [{ method: "GET", path: "/b" }] },
+      }],
+    },
+  }));
+  const exp = run(["export", `--profile=${profilePath}`, "--from-permissions=true"], dir, env);
+  assert.equal(exp.code, 2, exp.out);
+  assert.match(exp.out, /export error:.*both endpoints and endpoint_policy/);
+});
+
 test("cli usage, help, config errors, and unknown subcommands use documented exit codes", () => {
   const dir = mkdtempSync(join(tmpdir(), "sub-sandbox-cli-usage-"));
   const noArgs = run([], dir);

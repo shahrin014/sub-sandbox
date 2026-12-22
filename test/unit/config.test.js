@@ -122,7 +122,149 @@ test("profile file: nono command_policies + x-sub-sandbox guards + unmatched", (
   assert.equal(evaluateCommandString("ls", loaded.guards, { unmatched: loaded.unmatched }).status, "denied");
 });
 
+test("fromPermissions compiles inside-object and leading webfetch method annotations", () => {
+  const { project, env } = tempProject();
+  writeFileSync(join(project, "opencode.jsonc"), `{
+    "permissions": [
+      { "action": "webfetch", "resource": "*", "effect": "deny" },
+      {
+        "action": "webfetch",
+        "resource": "https://api.example.com/v1/**",
+        "effect": "allow"
+        /* method: { GET: "allow", POST: "deny" } */
+      },
+      /* method: { PUT: "allow" } */
+      {
+        "action": "webfetch",
+        "resource": "https://api.example.com/v2/*",
+        "effect": "allow"
+      }
+    ]
+  }`);
+  const loaded = loadGuardConfig({ options: {}, cwd: project, env });
+  assert.deepEqual(loaded.errors, []);
+  assert.equal(loaded.httpPolicies.length, 2);
+  const [first, second] = loaded.httpPolicies;
+  assert.equal(first.domain, "api.example.com");
+  assert.equal(first.path, "/v1/**");
+  assert.deepEqual(first.methods, { GET: "allow", POST: "deny" });
+  assert.equal(second.path, "/v2/*");
+  assert.deepEqual(second.methods, { PUT: "allow" });
+});
+
+test("fromPermissions extracts annotations from per-agent permissions", () => {
+  const { project, env } = tempProject();
+  writeFileSync(join(project, "opencode.jsonc"), `{
+    "agents": {
+      "researcher": {
+        "permissions": [
+          { "action": "webfetch", "resource": "https://api.example.com/v1/**", "effect": "allow" /* method: { GET: "allow" } */ }
+        ]
+      }
+    }
+  }`);
+  const loaded = loadGuardConfig({ options: {}, cwd: project, env });
+  assert.deepEqual(loaded.errors, []);
+  assert.equal(loaded.httpPolicies.length, 1);
+});
+
+test("method annotation errors fail closed as load errors", () => {
+  const cases = [
+    // orphaned: annotation before a closing bracket
+    `{ "permissions": [ { "action": "webfetch", "resource": "https://api.example.com/v1/**", "effect": "allow" } /* method: { GET: "allow" } */ ] }`,
+    // attached outside the permissions array
+    `{ "plugins": [ /* method: { GET: "allow" } */ { "package": "x" } ] }`,
+    // duplicate annotations on one object
+    `{ "permissions": [ { "action": "webfetch", "resource": "https://api.example.com/v1/**", "effect": "allow" /* method: { GET: "allow" } */ /* method: { POST: "allow" } */ } ] }`,
+    // non-webfetch action
+    `{ "permissions": [ { "action": "shell", "resource": "curl *", "effect": "allow" /* method: { GET: "allow" } */ } ] }`,
+    // deny effect grants nothing to restrict
+    `{ "permissions": [ { "action": "webfetch", "resource": "https://api.example.com/v1/**", "effect": "deny" /* method: { GET: "allow" } */ } ] }`,
+    // wildcard resource is not a URL
+    `{ "permissions": [ { "action": "webfetch", "resource": "*", "effect": "allow" /* method: { GET: "allow" } */ } ] }`,
+    // malformed map value
+    `{ "permissions": [ { "action": "webfetch", "resource": "https://api.example.com/v1/**", "effect": "allow" /* method: { GET: "maybe" } */ } ] }`,
+    // unsupported URL form (port)
+    `{ "permissions": [ { "action": "webfetch", "resource": "https://api.example.com:8443/v1/**", "effect": "allow" /* method: { GET: "allow" } */ } ] }`,
+  ];
+  for (const text of cases) {
+    const { project, env } = tempProject();
+    writeFileSync(join(project, "opencode.jsonc"), text);
+    const loaded = loadGuardConfig({ options: {}, cwd: project, env });
+    assert.ok(loaded.errors.length > 0, text);
+    assert.equal(loaded.httpPolicies.length, 0, text);
+  }
+});
+
+test("conflicting method decisions for one URL across objects are a load error", () => {
+  const { project, env } = tempProject();
+  writeFileSync(join(project, "opencode.jsonc"), `{
+    "permissions": [
+      { "action": "webfetch", "resource": "https://api.example.com/v1/**", "effect": "allow" /* method: { GET: "allow" } */ },
+      { "action": "webfetch", "resource": "https://api.example.com/v1/**", "effect": "allow" /* method: { GET: "deny" } */ }
+    ]
+  }`);
+  const loaded = loadGuardConfig({ options: {}, cwd: project, env });
+  assert.ok(loaded.errors.some((e) => e.includes("conflicting HTTP method policies")));
+});
+
+test("ordinary comments and method prose are not annotations", () => {
+  const { project, env } = tempProject();
+  writeFileSync(join(project, "opencode.jsonc"), `{
+    // method: ordinary line comments stay ordinary
+    "permissions": [
+      { "action": "shell", "resource": "git status *", "effect": "allow" /* method: see docs for shells */ }
+    ]
+  }`);
+  const loaded = loadGuardConfig({ options: {}, cwd: project, env });
+  assert.deepEqual(loaded.errors, []);
+  assert.equal(loaded.httpPolicies.length, 0);
+});
+
+test("fromPermissions: false loads no HTTP policies", () => {
+  const { project, env } = tempProject();
+  writeFileSync(join(project, "opencode.jsonc"), `{
+    "permissions": [
+      { "action": "webfetch", "resource": "https://api.example.com/v1/**", "effect": "allow" /* method: { GET: "allow" } */ }
+    ]
+  }`);
+  const loaded = loadGuardConfig({ options: { fromPermissions: false }, cwd: project, env });
+  assert.deepEqual(loaded.errors, []);
+  assert.equal(loaded.httpPolicies.length, 0);
+});
+
 test("missing profile file is a load error", () => {
   const loaded = loadGuardConfig({ options: { profile: "/nonexistent/nope.json", fromPermissions: false }, cwd: "/tmp" });
   assert.ok(loaded.errors.length > 0);
+});
+
+test("programmer errors in plugin option guards propagate instead of becoming load errors", () => {
+  const evil = {};
+  Object.defineProperty(evil, "pattern", { get() { throw new Error("getter boom"); } });
+  assert.throws(
+    () => loadGuardConfig({ options: { guards: [evil], fromPermissions: false }, cwd: "/tmp" }),
+    /getter boom/,
+  );
+});
+
+test("invalid unmatched mode is a load error and falls back to allow", () => {
+  const loaded = loadGuardConfig({ options: { unmatched: "sometimes", fromPermissions: false }, cwd: "/tmp" });
+  assert.ok(loaded.errors.some((e) => e.includes("invalid unmatched mode")));
+  assert.equal(loaded.unmatched, "allow");
+});
+
+test("permission patterns that fail tokenizing or compiling are warnings, not guards", () => {
+  const { project, env } = tempProject();
+  writeFileSync(join(project, "opencode.jsonc"), `{
+    "permissions": [
+      { "action": "shell", "resource": "mycommand 'unterminated *", "effect": "allow" },
+      { "action": "shell", "resource": "tool * --parameter=value1 * --parameter=value2", "effect": "allow" },
+      { "action": "shell", "resource": "git status *", "effect": "allow" }
+    ]
+  }`);
+  const loaded = loadGuardConfig({ options: {}, cwd: project, env });
+  assert.deepEqual(loaded.errors, []);
+  assert.ok(loaded.warnings.some((w) => w.includes("skipped") && w.includes("unterminated")));
+  assert.ok(loaded.warnings.some((w) => w.includes("skipped") && w.includes("conflicting required values")));
+  assert.deepEqual(loaded.guards.map((g) => g.sourcePattern), ["git status *"]);
 });
