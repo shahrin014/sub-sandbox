@@ -24,6 +24,8 @@ dependencies; plain JS ESM; Node ≥ 18 for tests/CLI.
   (which may be run selectively with `node --test` on that one file
   when subprocess spawning is allowed). The gated suites skip cleanly
   when their env vars are unset — never remove the gates.
+- **Coverage gate is 100%** for lines, statements, and functions
+  (`npm run coverage`). Keep it at 100% when adding code or tests.
 
 ## Compatibility rules (v1 + v2)
 
@@ -66,6 +68,12 @@ dependencies; plain JS ESM; Node ≥ 18 for tests/CLI.
   the code change. When behavior, configuration, CLI flags, hooks, source
   symbols, call paths, or tests change, update every affected document in
   the same commit.
+- Treat tests as documentation: write test names as behavioral
+  statements, assign every test file to exactly one area in
+  `scripts/test-catalog.mjs` (`TEST_AREAS`), and keep the generated
+  Tests page complete. The catalog contract test
+  (`test/unit/test-catalog.test.js`) enforces both; a test file without
+  an area assignment fails that contract.
 - Describe the current state only. Never record changes as deltas,
   changelog entries, or migration notes. Replace stale text in place.
   Avoid words such as "now", "previously", "new", "added", "changed",
