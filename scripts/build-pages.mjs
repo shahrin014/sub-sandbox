@@ -1,9 +1,12 @@
-// Build the GitHub Pages site: rendered Markdown docs plus the c8 HTML
-// coverage report. Run `npm run coverage` first so `coverage/` exists.
+// Build the GitHub Pages site: rendered Markdown docs, a Tests page
+// generated from the test files (test names grouped by file, so the
+// suite reads as documentation), plus the c8 HTML coverage report.
+// Run `npm run coverage` first so `coverage/` exists.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { marked } from "marked"
+import { collectTestCatalog, renderTestsMarkdown } from "./test-catalog.mjs"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
 const out = join(root, "_site")
@@ -27,6 +30,7 @@ const site = {
     { label: "Feature map", href: "docs/feature-map.html", source: "docs/feature-map.md" },
   ],
   coverage: "coverage/index.html",
+  tests: "tests.html",
 }
 
 const style = `
@@ -85,6 +89,7 @@ function render(markdown, { title, current, depth }) {
     { label: "Home", href: `${prefix}${site.home}` },
     ...site.docs.map((doc) => ({ label: doc.label, href: `${prefix}${doc.href}` })),
     { label: "Coverage", href: `${prefix}${site.coverage}` },
+    { label: "Tests", href: `${prefix}${site.tests}` },
   ]
   const nav = links
     .map((link) => {
@@ -117,6 +122,21 @@ ${body}
 `
 }
 
+// Tests as documentation (scripts/test-catalog.mjs): every test()
+// name grouped by file. Line numbers link to the source on GitHub
+// when the build environment provides the repository and commit.
+function testSourceLink(relPath, line) {
+  const repo = process.env.GITHUB_REPOSITORY
+  const sha = process.env.GITHUB_SHA
+  if (!repo || !sha) return null
+  return `https://github.com/${repo}/blob/${sha}/test/${relPath}#L${line}`
+}
+
+function renderTestsPage() {
+  const catalog = collectTestCatalog(join(root, "test"))
+  return renderTestsMarkdown(catalog, { linkFor: testSourceLink })
+}
+
 writeFileSync(join(out, "assets", "style.css"), style.trimStart())
 writeFileSync(
   join(out, site.home),
@@ -136,6 +156,14 @@ for (const doc of site.docs) {
     }),
   )
 }
+writeFileSync(
+  join(out, site.tests),
+  render(renderTestsPage(), {
+    title: "Tests",
+    current: site.tests,
+    depth: 0,
+  }),
+)
 cpSync(coverage, join(out, "coverage"), { recursive: true })
 if (existsSync(examples)) cpSync(examples, join(out, "examples"), { recursive: true })
 
